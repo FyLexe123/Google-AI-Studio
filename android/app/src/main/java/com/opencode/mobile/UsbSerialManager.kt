@@ -14,7 +14,6 @@ import com.hoho.android.usbserial.util.SerialInputOutputManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.Executors
 
 class UsbSerialManager(
     private val context: Context,
@@ -30,7 +29,6 @@ class UsbSerialManager(
     private var activeDeviceName: String? = null
     private var activeBaudRate: Int = 115200
     private var ioManager: SerialInputOutputManager? = null
-    private val ioExecutor = Executors.newSingleThreadExecutor()
     private val serialBuffer = StringBuilder()
 
     private val usbReceiver = object : BroadcastReceiver() {
@@ -87,7 +85,6 @@ class UsbSerialManager(
         } catch (_: Exception) {
             // already unregistered
         }
-        ioExecutor.shutdownNow()
     }
 
     private fun toHex4(v: Int): String = "0x${v.toString(16).uppercase().padStart(4, '0')}"
@@ -176,7 +173,7 @@ class UsbSerialManager(
             activeBaudRate = baudRate
 
             ioManager = SerialInputOutputManager(port, this).also {
-                ioExecutor.submit(it)
+                it.start()
             }
             onDevicesChanged()
             true
