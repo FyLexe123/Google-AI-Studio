@@ -9,3 +9,6 @@
 -keepclassmembers class com.opencode.mobile.MainActivity$AndroidLinuxBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+-keepclassmembers class com.opencode.mobile.MainActivity$AndroidWebBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}

@@ -168,8 +168,8 @@ class UsbSerialManager(
                 UsbSerialPort.STOPBITS_1,
                 UsbSerialPort.PARITY_NONE
             )
-            port.dtr = true
-            port.rts = true
+            port.setDTR(true)
+            port.setRTS(true)
 
             activePort = port
             activeDeviceName = deviceName
