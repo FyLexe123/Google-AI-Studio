@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Arduino Uno / Mega / Nano / Due -->
+    <usb-device vendor-id="9025" /> <!-- 0x2341 -->
+    <usb-device vendor-id="10755" /> <!-- 0x2A03 -->
+    <!-- CH340 / CH341 / CH9102 (ESP32, Arduino klonlar) -->
+    <usb-device vendor-id="6790" /> <!-- 0x1A86 -->
+    <!-- Silicon Labs CP210x (ESP32 / ESP8266 NodeMCU) -->
+    <usb-device vendor-id="4292" /> <!-- 0x10C4 -->
+    <!-- FTDI FT232R / FT2232 -->
+    <usb-device vendor-id="1027" /> <!-- 0x0403 -->
+    <!-- Prolific PL2303 -->
+    <usb-device vendor-id="1659" /> <!-- 0x067B -->
+    <!-- Espressif ESP32-S2/S3/C3 Native USB -->
+    <usb-device vendor-id="12346" /> <!-- 0x303A -->
+    <!-- Raspberry Pi Pico (RP2040) -->
+    <usb-device vendor-id="11914" /> <!-- 0x2E8A -->
+    <!-- STM32 Virtual COM Port -->
+    <usb-device vendor-id="1155" /> <!-- 0x0483 -->
+</resources>

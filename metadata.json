@@ -1,0 +1,6 @@
+{
+  "name": "OpenCode",
+  "description": "OpenCode Desktop IDE — Çoklu sağlayıcı destekli yapay zeka kodlama ortamı ve alt ajan orkestratörü",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
