@@ -13,14 +13,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Build web app bundle
         run: |
-          npm ci
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
           npx vite build --base=./
 
       - name: Copy web bundle into Android assets
@@ -30,23 +34,30 @@ jobs:
           cp -r dist/* android/app/src/main/assets/
 
       - name: Bundle Termux proot + libtalloc (arm64) into jniLibs
+        continue-on-error: true
         run: |
           mkdir -p /tmp/termux_debs android/app/src/main/jniLibs/arm64-v8a
-          curl -fsSL "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages" -o /tmp/termux_debs/Packages
-          PROOT_PATH=$(awk '/^Package: proot$/{f=1} f && /^Filename:/{print $2; exit}' /tmp/termux_debs/Packages)
-          TALLOC_PATH=$(awk '/^Package: libtalloc$/{f=1} f && /^Filename:/{print $2; exit}' /tmp/termux_debs/Packages)
-          if [ -n "$PROOT_PATH" ] && [ -n "$TALLOC_PATH" ]; then
-            echo "Downloading $PROOT_PATH and $TALLOC_PATH"
-            curl -fsSL "https://packages.termux.dev/apt/termux-main/${PROOT_PATH}" -o /tmp/termux_debs/proot.deb
-            curl -fsSL "https://packages.termux.dev/apt/termux-main/${TALLOC_PATH}" -o /tmp/termux_debs/talloc.deb
-            dpkg-deb -x /tmp/termux_debs/proot.deb /tmp/termux_debs/proot_x
-            dpkg-deb -x /tmp/termux_debs/talloc.deb /tmp/termux_debs/talloc_x
-            find /tmp/termux_debs/proot_x -name "proot" -type f -exec cp {} android/app/src/main/jniLibs/arm64-v8a/libproot.so \;
-            find /tmp/termux_debs/proot_x -name "loader" -type f -exec cp {} android/app/src/main/jniLibs/arm64-v8a/libproot-loader.so \; || true
-            find /tmp/termux_debs/talloc_x -name "libtalloc.so*" -type f -exec cp {} android/app/src/main/jniLibs/arm64-v8a/libtalloc.so.2 \;
-            ls -la android/app/src/main/jniLibs/arm64-v8a/
+          if curl -fsSL "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages" -o /tmp/termux_debs/Packages; then
+            PROOT_PATH=$(awk '/^Package: proot$/{f=1} f && /^Filename:/{print $2; exit}' /tmp/termux_debs/Packages)
+            TALLOC_PATH=$(awk '/^Package: libtalloc$/{f=1} f && /^Filename:/{print $2; exit}' /tmp/termux_debs/Packages)
+            if [ -n "$PROOT_PATH" ] && [ -n "$TALLOC_PATH" ]; then
+              echo "Downloading $PROOT_PATH and $TALLOC_PATH"
+              curl -fsSL "https://packages.termux.dev/apt/termux-main/${PROOT_PATH}" -o /tmp/termux_debs/proot.deb
+              curl -fsSL "https://packages.termux.dev/apt/termux-main/${TALLOC_PATH}" -o /tmp/termux_debs/talloc.deb
+              dpkg-deb -x /tmp/termux_debs/proot.deb /tmp/termux_debs/proot_x
+              dpkg-deb -x /tmp/termux_debs/talloc.deb /tmp/termux_debs/talloc_x
+              PROOT_BIN=$(find /tmp/termux_debs/proot_x -name "proot" -type f | head -n 1)
+              LOADER_BIN=$(find /tmp/termux_debs/proot_x -name "loader" -type f | head -n 1)
+              TALLOC_LIB=$(find /tmp/termux_debs/talloc_x -name "libtalloc.so.*" -type f | head -n 1)
+              [ -n "$PROOT_BIN" ] && cp "$PROOT_BIN" android/app/src/main/jniLibs/arm64-v8a/libproot.so
+              [ -n "$LOADER_BIN" ] && cp "$LOADER_BIN" android/app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+              [ -n "$TALLOC_LIB" ] && cp -L "$TALLOC_LIB" android/app/src/main/jniLibs/arm64-v8a/libtalloc.so.2
+              ls -la android/app/src/main/jniLibs/arm64-v8a/
+            else
+              echo "::warning::Could not resolve proot/libtalloc from Termux index; APK will build without embedded proot binary."
+            fi
           else
-            echo "::warning::Could not resolve proot/libtalloc from Termux index; APK will build without embedded proot binary."
+            echo "::warning::Termux package index unreachable; APK will build without embedded proot binary."
           fi
 
       - name: Setup Java 17
