@@ -66,10 +66,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Gradle 8.14.9
+      - name: Setup latest Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.14.9'
+          gradle-version: 'current'
 
       - name: Accept Android SDK licenses and verify API 35
         run: |
@@ -81,7 +81,15 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace --console=plain
+        run: |
+          set +e
+          gradle assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee /tmp/gradle-build.log
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            ERR_SUMMARY=$(grep -E "^(FAILURE:|e: |Execution failed|What went wrong:|Could not |.*error: )" /tmp/gradle-build.log | head -n 8 | tr '\n' ' ')
+            echo "::error::Gradle build failed (exit $STATUS): ${ERR_SUMMARY:-See Build debug APK log}"
+            exit "$STATUS"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6
