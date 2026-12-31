@@ -50,7 +50,7 @@ export interface ConnectedProviderConfig {
 
 export interface ToolCallItem {
   id: string;
-  toolName: 'list_files' | 'read_file' | 'write_file' | 'apply_diff' | 'delete_file' | 'search_files' | 'run_terminal' | 'spawn_subagent' | 'listUsbDevices' | 'sendUsbCommand' | 'readUsbSerial' | 'web_search' | 'fetch_webpage';
+  toolName: string;
   summaryText: string; // e.g. "Okundu 7 dosya", "Düzenlendi battleArena.ts +1125 -0", "Arama 3 eşleşme"
   status: 'running' | 'done' | 'error';
   filePath?: string;
@@ -104,6 +104,7 @@ export type WorkerPresetId =
 export interface OrchestratorWorker {
   id: string;
   presetId?: WorkerPresetId;
+  enabled?: boolean;
   name: string;
   role: string;
   task: string;
@@ -170,6 +171,14 @@ export type TimelineBlock =
       proposedEffort: ResolvedReasoningEffort;
       status: 'pending' | 'approved' | 'kept' | 'custom';
       selectedModelName?: string;
+    }
+  | {
+      id: string;
+      type: 'permission_request';
+      requestId: string;
+      toolName: string;
+      description: string;
+      status: 'pending' | 'approved' | 'denied';
     };
 
 export interface ChatMessage {
@@ -184,6 +193,12 @@ export interface ChatMessage {
   reasoningEffort?: ReasoningEffort;
   resolvedEffort?: ResolvedReasoningEffort;
   autoEffortReason?: string;
+  dynamicRouterSummary?: {
+    modelName: string;
+    effort: string;
+    workerCount: number;
+    reason: string;
+  };
   isStreaming?: boolean;
   statusLabel?: string; // e.g. "Çalışıyor", "Tamamlandı"
   durationSec?: number;
@@ -280,6 +295,85 @@ export interface AppPreferences {
     terminal: boolean;
     subagents: boolean;
     git_mcp: boolean;
+    github_download?: boolean;
   };
   pairingRemoteAccess?: boolean;
+}
+
+export type PluginCategory =
+  | 'all'
+  | 'code_git'
+  | 'docs_search'
+  | 'db_deploy'
+  | 'browser_design'
+  | 'memory_productivity'
+  | 'custom_mcp';
+
+export type CustomIntegrationKind = 'remote_mcp' | 'openapi_json' | 'webhook_rest';
+
+export interface McpToolSchema {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+  endpointPath?: string;
+  httpMethod?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+}
+
+export interface PluginConfigField {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'url' | 'textarea' | 'select';
+  placeholder?: string;
+  required?: boolean;
+  defaultValue?: string;
+  options?: Array<{ value: string; label: string }>;
+}
+
+export type OAuthProviderId =
+  | 'github'
+  | 'supabase'
+  | 'vercel'
+  | 'linear'
+  | 'notion'
+  | 'huggingface';
+
+export interface GitHubRepoSummary {
+  full_name: string;
+  private: boolean;
+  default_branch: string;
+}
+
+export interface PluginCatalogItem {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  category: Exclude<PluginCategory, 'all' | 'custom_mcp'>;
+  badge: string;
+  docsHint?: string;
+  zeroConfigReady?: boolean;
+  oauthProvider?: OAuthProviderId;
+  oauthButtonLabel?: string;
+  configFields: PluginConfigField[];
+  defaultTools: McpToolSchema[];
+  targetWorkers: WorkerPresetId[];
+}
+
+export interface InstalledIntegration {
+  id: string;
+  catalogId?: string;
+  name: string;
+  description: string;
+  category: Exclude<PluginCategory, 'all'>;
+  kind: 'catalog' | CustomIntegrationKind;
+  connected: boolean;
+  endpointUrl?: string;
+  authToken?: string;
+  apiKeyHeader?: string;
+  httpMethod?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  config: Record<string, string>;
+  tools: McpToolSchema[];
+  targetWorkers: WorkerPresetId[];
+  connectedAt?: number;
+  lastTestedText?: string;
 }

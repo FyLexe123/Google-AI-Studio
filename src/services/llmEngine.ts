@@ -3,7 +3,9 @@ import {
   AppPreferences,
   ConnectedProviderConfig,
   ExecutionEnvironment,
+  InstalledIntegration,
   ModelDefinition,
+  OrchestratorWorker,
   ProviderDefinition,
   ReasoningEffort,
   SubAgentRun,
@@ -13,6 +15,12 @@ import {
   ToolCallItem,
   VirtualFile,
 } from '../types/opencode';
+import { PROVIDERS_CATALOG } from '../data/providersAndModels';
+import {
+  executeIntegrationTool,
+  getConnectedIntegrationToolDeclarations,
+  getIntegrationToolsForPreset,
+} from './integrationsService';
 import {
   buildProviderRequestPlan,
   computeDiffStats,
@@ -27,6 +35,7 @@ import {
 } from '../utils/agentLogic';
 import {
   classifyTaskEffort,
+  getWorkerPresetById,
   isSafeBuildCheckCommand,
   recommendModelForTask,
   resolveWorkerPresetByName,
@@ -46,6 +55,7 @@ import {
 } from './usbSerial';
 import { execAndroidLinux, hasAndroidLinux } from './androidLinux';
 import {
+  downloadFromGitHub,
   fetchWebPageContent,
   formatWebSearchResults,
   performWebSearch,
@@ -63,6 +73,8 @@ export interface AgentRunCallbacks {
   onFilesChange: (files: VirtualFile[]) => void;
   onTerminalEntry: (entry: TerminalEntry) => void;
   onResolvedEffort?: (effort: Exclude<ReasoningEffort, 'Auto'>, reason: string) => void;
+  onDynamicRouterSummary?: (summary: { modelName: string; effort: string; workerCount: number; reason: string }) => void;
+  onUpdateProjectMemory?: (nextMarkdown: string) => void;
   onRequestModelSwitch?: (req: {
     requestId: string;
     agentName: string;
@@ -72,6 +84,11 @@ export interface AgentRunCallbacks {
     proposedModelName: string;
     proposedEffort: Exclude<ReasoningEffort, 'Auto'>;
   }) => Promise<{ decision: 'approve' | 'keep' | 'custom'; modelKey?: string; effort?: ReasoningEffort }>;
+  onRequestPermission?: (req: {
+    requestId: string;
+    toolName: string;
+    description: string;
+  }) => Promise<{ approved: boolean }>;
 }
 
 export interface AgentRunParams {
@@ -85,6 +102,11 @@ export interface AgentRunParams {
   autoRouterModels?: ModelDefinition[];
   connectedProviders?: Record<string, ConnectedProviderConfig>;
   modelSwitchMode?: 'ask' | 'auto';
+  autoAcceptTraces?: boolean;
+  orchestratorWorkers?: OrchestratorWorker[];
+  autoRouterEnabled?: boolean;
+  installedIntegrations?: InstalledIntegration[];
+  projectMemoryMarkdown?: string;
   files: VirtualFile[];
   workspacePath: string;
   executionEnvironment: ExecutionEnvironment;
@@ -252,7 +274,53 @@ const TOOL_DECLARATIONS = [
       required: ['url'],
     },
   },
+  {
+    name: 'download_github',
+    description:
+      'Açık bir GitHub deposundan, alt klasöründen veya ham dosya bağlantısından dosyaları indirip doğrudan çalışma klasörüne kaydeder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'GitHub repo/dosya URL adresi veya sahip/repo (ör. https://github.com/user/repo)',
+        },
+        targetDir: {
+          type: 'string',
+          description: 'Opsiyonel hedef alt klasör yolu (boş bırakılırsa köke veya repo adına kaydedilir)',
+        },
+        branch: {
+          type: 'string',
+          description: 'Opsiyonel dal (branch) adı',
+        },
+        maxFiles: {
+          type: 'number',
+          description: 'İndirilecek maksimum dosya sayısı (varsayılan 20, en fazla 40)',
+        },
+      },
+      required: ['url'],
+    },
+  },
 ];
+
+function findConfiguredWorker(
+  workers: OrchestratorWorker[] | undefined,
+  agentName: string
+): OrchestratorWorker | undefined {
+  if (!workers || workers.length === 0) return undefined;
+  const norm = agentName.trim().toLowerCase();
+  const exact = workers.find((w) => w.name.trim().toLowerCase() === norm);
+  if (exact) return exact;
+  const preset = resolveWorkerPresetByName(agentName);
+  if (preset) {
+    const byPreset = workers.find((w) => w.presetId === preset.id);
+    if (byPreset) return byPreset;
+  }
+  return workers.find((w) => {
+    const wName = w.name.trim().toLowerCase();
+    return wName.includes(norm) || norm.includes(wName);
+  });
+}
 
 function buildSystemPrompt(
   mode: AgentMode,
@@ -260,14 +328,63 @@ function buildSystemPrompt(
   files: VirtualFile[],
   isSubAgent = false,
   deviceFolderName?: string,
-  subAgentRoleInfo?: { name: string; role: string; toolSummary: string; badge: string }
+  subAgentRoleInfo?: { name: string; role: string; toolSummary: string; badge: string },
+  githubDownloadEnabled = false,
+  orchestratorWorkers?: OrchestratorWorker[],
+  availableModels?: ModelDefinition[],
+  installedIntegrations?: InstalledIntegration[],
+  projectMemoryMarkdown?: string
 ): string {
   const fileSummary = files.map((f) => f.path).join(', ');
+  const activeWorkers = (orchestratorWorkers || []).filter((w) => w.enabled !== false);
+  const connectedIntegrations = (installedIntegrations || []).filter((i) => i.connected);
+
+  let orchestratorRosterBlock = '';
+  if (mode === 'Orchestrator' && !isSubAgent) {
+    if (activeWorkers.length > 0) {
+      const lines = activeWorkers.map((w) => {
+        const modelObj = w.modelKey && availableModels
+          ? availableModels.find((m) => getModelKey(m) === w.modelKey)
+          : undefined;
+        const modelLabel = modelObj ? modelObj.name : 'Ana Orkestratör Modeli';
+        const baseTools = w.allowedTools?.length ? w.allowedTools : [];
+        const pluginTools = getIntegrationToolsForPreset(installedIntegrations, w.presetId);
+        const mergedTools = Array.from(new Set([...baseTools, ...pluginTools]));
+        const toolsLabel = mergedTools.length ? mergedTools.join(', ') : 'rol varsayılanı';
+        const taskNote = w.task?.trim() ? ` | Rol Talimatı: "${w.task.trim()}"` : '';
+        return `- ${w.name} (${w.role}): Model=${modelLabel}, Efor=${w.effort}, Yetki=${w.permissionBadge || 'Sınırlı Yetki'}, Araçlar=[${toolsLabel}]${taskNote}`;
+      });
+      orchestratorRosterBlock = [
+        `Kurulu Aktif İşçi Kadrosu (${activeWorkers.length} işçi):`,
+        ...lines,
+        `Kural: Alt görev dağıtırken SADECE yukarıdaki aktif işçilerin tam adını spawn_subagent aracının agent_name alanına yaz. Pasif veya listede olmayan işçi çağırma.`,
+      ].join('\n');
+    } else if (orchestratorWorkers && orchestratorWorkers.length > 0) {
+      orchestratorRosterBlock =
+        'Uyarı: Orkestratör Kurulum Merkezi\'nde şu anda aktif işçi seçili değil. Görevi doğrudan kendi araçlarınla çöz.';
+    }
+  }
+
+  const integrationsBlock =
+    connectedIntegrations.length > 0
+      ? `Bağlı Eklentiler & MCP Araçları: ${connectedIntegrations
+          .map((i) => `${i.name}${i.tools.length ? ` (${i.tools.map((t) => t.name).join(', ')})` : ''}`)
+          .join(' | ')}`
+      : '';
+
+  const memoryConnected = connectedIntegrations.some((i) => i.id === 'agent_memory');
+  const memoryBlock =
+    memoryConnected && projectMemoryMarkdown?.trim()
+      ? `Kalıcı Proje Hafızası (MEMORY.md):\n${projectMemoryMarkdown.trim().slice(0, 3000)}`
+      : '';
+
   const modeDirective =
     mode === 'Plan'
       ? 'Mod: Plan (salt okunur). Dosyaları incele ama write_file/apply_diff/delete_file çağırmadan adım adım mimari plan sun.'
       : mode === 'Orchestrator'
-        ? 'Mod: Orchestrator. Karmaşık veya çok dosyalı görevlerde `spawn_subagent` ile yetkili uzman işçiyi başlat: Planner / Architect (sadece okuma), Explorer (arama/okuma), Coder-Main (tam kod yazma), Coder-Fast (hızlı düzenleme), Reviewer (salt okunur + test/build), Runner / USB Ops (terminal, Python ve USB OTG).'
+        ? activeWorkers.length > 0
+          ? 'Mod: Orchestrator. Karmaşık veya çok adımlı görevleri kurulu aktif uzman işçilere spawn_subagent üzerinden dağıt ve sonuçları birleştir.'
+          : 'Mod: Orchestrator. Karmaşık veya çok dosyalı görevlerde `spawn_subagent` ile yetkili uzman işçiyi başlat: Planner / Architect (sadece okuma), Explorer (arama/okuma), Coder-Main (tam kod yazma), Coder-Fast (hızlı düzenleme), Reviewer (salt okunur + test/build), Runner / USB Ops (terminal, Python ve USB OTG).'
         : 'Mod: Build. Doğrudan dosya okuma, yazma, diff uygulama, silme ve terminal doğrulama araçlarını kullan.';
 
   const folderNote = deviceFolderName
@@ -281,12 +398,20 @@ function buildSystemPrompt(
   return [
     `Sen OpenCode Desktop IDE içinde çalışan kıdemli yazılım mühendisi ajanısın.`,
     isSubAgent ? subDirective : modeDirective,
+    orchestratorRosterBlock,
+    integrationsBlock,
+    memoryBlock,
     folderNote,
     `Mevcut dosyalar: ${fileSummary || '(henüz dosya yok)'}`,
     `Donanım erişimi: Bağlı Arduino/ESP32 gibi USB OTG cihazlarıyla iletişim için listUsbDevices, sendUsbCommand ve readUsbSerial araçlarını kullan.`,
     `Web erişimi: Güncel bilgi, dokümantasyon, API referansı veya hata çözümü gerektiğinde web_search ve fetch_webpage araçlarını kullanarak internette arama yap.`,
+    githubDownloadEnabled
+      ? `GitHub indirme: Kullanıcı açıkça GitHub'dan dosya veya repo indirmeni isterse download_github aracını kullanabilirsin.`
+      : '',
     `Kullanıcıyla aynı dilde (varsayılan Türkçe) net, teknik ve öz yanıt ver.`,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 async function callLocalBridgeTool(
@@ -889,6 +1014,24 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
   const subAgents: SubAgentRun[] = [];
   let totalCompletionTokens = 0;
 
+  const isAutoRoute = params.autoRouterEnabled !== false || params.reasoningEffort === 'Auto';
+  const dynamicRec = recommendModelForTask(
+    params.prompt,
+    params.autoRouterModels ?? [params.model],
+    params.connectedProviders ?? { [params.model.providerId]: { providerId: params.model.providerId, apiKey: 'user_active', connectedAt: Date.now() } },
+    params.model,
+    { hasError: /hata|error|failed/i.test(params.prompt), fileCount: params.files.length }
+  );
+  const activeWorkersCount = (params.orchestratorWorkers || []).filter((w) => w.enabled !== false).length;
+  if (params.callbacks.onDynamicRouterSummary) {
+    params.callbacks.onDynamicRouterSummary({
+      modelName: dynamicRec.model?.name || params.model.name,
+      effort: dynamicRec.effort,
+      workerCount: activeWorkersCount,
+      reason: dynamicRec.reason,
+    });
+  }
+
   const emitTelemetry = (statusLabel: string) => {
     const elapsedSec = Math.max(1, Math.round((Date.now() - startTime) / 1000));
     const tps = Number((totalCompletionTokens / Math.max(0.5, (Date.now() - startTime) / 1000)).toFixed(1));
@@ -988,10 +1131,86 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
       }
     }
 
+    const isSensitiveTool =
+      tc.name === 'delete_file' ||
+      tc.name === 'run_terminal' ||
+      tc.name === 'sendUsbCommand';
+
+    if (isSensitiveTool && params.autoAcceptTraces !== true && params.callbacks.onRequestPermission) {
+      const reqId = `perm_req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const desc =
+        tc.name === 'delete_file'
+          ? `"${String(tc.args.path || '')}" dosyasını silme onayı`
+          : tc.name === 'run_terminal'
+            ? `Terminalde "${String(tc.args.command || '')}" komutunu çalıştırma onayı`
+            : `USB cihazına "${String(tc.args.command || '')}" komutunu gönderme onayı`;
+
+      const permBlock: TimelineBlock = {
+        id: `blk_${reqId}`,
+        type: 'permission_request',
+        requestId: reqId,
+        toolName: tc.name,
+        description: desc,
+        status: 'pending',
+      };
+      targetBlocks.push(permBlock);
+      emitBlocks();
+
+      const { approved } = await params.callbacks.onRequestPermission({
+        requestId: reqId,
+        toolName: tc.name,
+        description: desc,
+      });
+
+      if (permBlock.type === 'permission_request') {
+        permBlock.status = approved ? 'approved' : 'denied';
+      }
+      emitBlocks();
+
+      if (!approved) {
+        item = {
+          ...item,
+          status: 'error',
+          summaryText: `İzin reddedildi: ${tc.name}`,
+          detailOutput: `İşlem kullanıcı tarafından reddedildi: ${desc}`,
+        };
+        appendToolItem(item, `İzin reddedildi: ${tc.name}`);
+        return `[KULLANICI İZNİ REDDETTİ] "${tc.name}" işlemi kullanıcı tarafından onaylanmadı.`;
+      }
+    }
+
     if (tc.name === 'spawn_subagent' && allowSubAgent) {
-      const agentName = String(tc.args.agent_name || 'Coder-fast');
+      const requestedAgentName = String(tc.args.agent_name || 'Coder-Fast');
       const taskTitle = String(tc.args.task || 'Alt görev yürütülüyor');
       const targetFiles = Array.isArray(tc.args.target_files) ? tc.args.target_files.map(String) : [];
+      const matchedWorker = findConfiguredWorker(params.orchestratorWorkers, requestedAgentName);
+
+      if (matchedWorker && matchedWorker.enabled === false) {
+        const activeNames = (params.orchestratorWorkers || [])
+          .filter((w) => w.enabled !== false)
+          .map((w) => w.name)
+          .join(', ');
+        return `[PASİF İŞÇİ] "${matchedWorker.name}" Orkestratör Kurulum Merkezi'nde pasif bırakılmış. Aktif işçilerden birini kullan: ${activeNames || 'yok'}.`;
+      }
+
+      const agentName = matchedWorker?.name || requestedAgentName;
+      const preset = matchedWorker?.presetId
+        ? getWorkerPresetById(matchedWorker.presetId)
+        : resolveWorkerPresetByName(agentName);
+      const baseAllowedTools = matchedWorker?.allowedTools?.length
+        ? matchedWorker.allowedTools
+        : preset?.allowedTools;
+      const pluginToolsForWorker = getIntegrationToolsForPreset(
+        params.installedIntegrations,
+        matchedWorker?.presetId ?? preset?.id
+      );
+      const effectiveAllowedTools = baseAllowedTools
+        ? Array.from(new Set([...baseAllowedTools, ...pluginToolsForWorker]))
+        : pluginToolsForWorker.length > 0
+          ? pluginToolsForWorker
+          : undefined;
+      const effectiveBuildCheckOnly = matchedWorker?.buildCheckOnly ?? preset?.buildCheckOnly;
+      const effectiveBadge = matchedWorker?.permissionBadge ?? preset?.permissionBadge;
       const subId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
 
       // Guarantee any previous running subagent is closed and marked done
@@ -1035,23 +1254,34 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
       };
       targetBlocks.push(tableBlock);
 
-      const preset = resolveWorkerPresetByName(agentName);
+      // Resolve saved worker model & effort first, then apply Auto Router if allowed
+      const configuredModel =
+        matchedWorker?.modelKey && params.autoRouterModels
+          ? params.autoRouterModels.find(
+              (m) => getModelKey(m) === matchedWorker.modelKey && Boolean(params.connectedProviders?.[m.providerId])
+            )
+          : undefined;
 
-      // Evaluate Auto Router recommendation for this sub-agent
-      let activeSubModel = params.model;
-      let activeSubEffort: ReasoningEffort = params.reasoningEffort;
+      let activeSubModel =
+        matchedWorker?.manualOverride && configuredModel ? configuredModel : params.model;
+      let activeSubEffort: ReasoningEffort = matchedWorker?.effort ?? params.reasoningEffort;
       let activeSubResolved = classifyTaskEffort(taskTitle, {
         roleHint: agentName,
         presetId: preset?.id,
       }).effort;
-      let autoRouterReason = '';
+      let autoRouterReason = matchedWorker?.autoReason || '';
 
-      if (params.autoRouterModels && params.connectedProviders) {
+      const shouldAutoRoute =
+        params.autoRouterEnabled !== false &&
+        !matchedWorker?.manualOverride &&
+        (!configuredModel || Boolean(matchedWorker?.autoAssigned));
+
+      if (shouldAutoRoute && params.autoRouterModels && params.connectedProviders) {
         const rec = recommendModelForTask(
           taskTitle,
           params.autoRouterModels,
           params.connectedProviders,
-          params.model,
+          activeSubModel,
           {
             roleHint: agentName,
             presetId: preset?.id,
@@ -1062,11 +1292,11 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
         autoRouterReason = rec.reason;
 
         const recModel = rec.model;
-        if (recModel && getModelKey(recModel) !== getModelKey(params.model)) {
+        if (recModel && getModelKey(recModel) !== getModelKey(activeSubModel)) {
           const switchMode = params.modelSwitchMode ?? 'ask';
           if (switchMode === 'auto') {
             activeSubModel = recModel;
-            activeSubEffort = rec.effort;
+            if (activeSubEffort === 'Auto') activeSubEffort = rec.effort;
           } else if (params.callbacks.onRequestModelSwitch) {
             const reqId = `sw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
             const switchBlock: TimelineBlock = {
@@ -1075,7 +1305,7 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
               requestId: reqId,
               agentName,
               reason: rec.reason,
-              currentModelName: params.model.name,
+              currentModelName: activeSubModel.name,
               proposedModelKey: getModelKey(recModel),
               proposedModelName: recModel.name,
               proposedEffort: rec.effort,
@@ -1088,7 +1318,7 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
               requestId: reqId,
               agentName,
               reason: rec.reason,
-              currentModelName: params.model.name,
+              currentModelName: activeSubModel.name,
               proposedModelKey: getModelKey(recModel),
               proposedModelName: recModel.name,
               proposedEffort: rec.effort,
@@ -1114,6 +1344,13 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
             emitBlocks();
           }
         }
+      } else if (matchedWorker) {
+        if (activeSubEffort !== 'Auto') {
+          activeSubResolved = activeSubEffort;
+        }
+        if (!autoRouterReason) {
+          autoRouterReason = 'Kurulum Merkezi atanmış profili';
+        }
       }
 
       const subRun: SubAgentRun = {
@@ -1128,9 +1365,9 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
         reasoningEffort: activeSubEffort,
         resolvedEffort: activeSubResolved,
         autoRouterReason,
-        presetId: preset?.id,
-        permissionBadge: preset?.permissionBadge,
-        allowedTools: preset ? [...preset.allowedTools] : undefined,
+        presetId: matchedWorker?.presetId ?? preset?.id,
+        permissionBadge: effectiveBadge,
+        allowedTools: effectiveAllowedTools ? [...effectiveAllowedTools] : undefined,
         durationSec: 1,
         tokensPerSec: 0,
         blocks: [],
@@ -1139,9 +1376,13 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
       params.callbacks.onSubAgentsChange([...subAgents]);
       emitBlocks();
 
+      const workerInstruction = matchedWorker?.task?.trim()
+        ? `\nKurulum Merkezi Rol Talimatın: ${matchedWorker.task.trim()}`
+        : '';
+
       const subStart = Date.now();
       const subSummary = await runSingleLoop({
-        prompt: `Alt görev: ${taskTitle}${targetFiles.length ? `\nHedef dosyalar: ${targetFiles.join(', ')}` : ''}`,
+        prompt: `Alt görev: ${taskTitle}${targetFiles.length ? `\nHedef dosyalar: ${targetFiles.join(', ')}` : ''}${workerInstruction}`,
         history: [],
         isSubAgent: true,
         targetBlocks: subRun.blocks,
@@ -1151,14 +1392,16 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
         },
         allowSubAgent: false,
         agentName,
-        allowedTools: preset?.allowedTools,
-        buildCheckOnly: preset?.buildCheckOnly,
-        subAgentRoleInfo: preset
+        allowedTools: effectiveAllowedTools,
+        buildCheckOnly: effectiveBuildCheckOnly,
+        overrideModel: activeSubModel,
+        overrideEffort: activeSubEffort,
+        subAgentRoleInfo: preset || matchedWorker
           ? {
-              name: preset.name,
-              role: preset.role,
-              toolSummary: preset.toolSummary,
-              badge: preset.permissionBadge,
+              name: agentName,
+              role: matchedWorker?.role || preset?.role || 'Alt Ajan',
+              toolSummary: effectiveAllowedTools?.join(', ') || preset?.toolSummary || 'varsayılan',
+              badge: effectiveBadge || 'Sınırlı Yetki',
             }
           : undefined,
       });
@@ -1565,12 +1808,126 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
         appendToolItem(item, summaryText);
         break;
       }
+      case 'download_github': {
+        if (params.enabledExtensions?.github_download !== true) {
+          outputStr =
+            'GitHub Dosya ve Repo İndirici Ayarlar -> Uzantılar bölümünden etkinleştirilmemiş.';
+          item = {
+            ...item,
+            status: 'error',
+            summaryText: 'GitHub indirme ayarlardan kapalı',
+            detailOutput: outputStr,
+          };
+          appendToolItem(item, item.summaryText);
+          break;
+        }
+        if (params.mode === 'Plan') {
+          outputStr = 'Plan modunda çalışma alanına dosya indirme engellendi.';
+          item = {
+            ...item,
+            status: 'error',
+            summaryText: 'Plan modu: GitHub indirme atlandı',
+            detailOutput: outputStr,
+          };
+          appendToolItem(item, item.summaryText);
+          break;
+        }
+        const url = String(tc.args.url || '').trim();
+        const branch = typeof tc.args.branch === 'string' ? tc.args.branch.trim() : '';
+        const targetDirRaw = typeof tc.args.targetDir === 'string' ? tc.args.targetDir.trim() : '';
+        const targetDir = targetDirRaw.replace(/^[/\\]+|[/\\]+$/g, '');
+        const maxFiles = Math.min(40, Math.max(1, Number(tc.args.maxFiles) || 20));
+
+        const res = await downloadFromGitHub(url, branch, maxFiles);
+        if (!res.ok || !res.files || res.files.length === 0) {
+          outputStr = `GitHub indirme başarısız: ${res.error || 'Uygun dosya bulunamadı.'}`;
+          summaryText = `GitHub indirme hatası: ${url}`;
+          item = {
+            ...item,
+            status: 'error',
+            summaryText,
+            detailInput: url,
+            detailOutput: outputStr,
+          };
+          appendToolItem(item, summaryText);
+          break;
+        }
+
+        const savedPaths: string[] = [];
+        for (const f of res.files) {
+          const cleanRel = f.path.replace(/^[/\\]+/, '');
+          const destPath = targetDir ? `${targetDir}/${cleanRel}` : cleanRel;
+          if (realWritable) {
+            try {
+              await writeToDeviceFolder(destPath, f.content);
+            } catch {
+              // continue saving remaining files / VFS
+            }
+          }
+          const written = vfsWriteFile(workingFiles, destPath, f.content);
+          workingFiles = written.files;
+          savedPaths.push(destPath);
+        }
+        params.callbacks.onFilesChange(workingFiles);
+
+        summaryText = `GitHub'dan ${savedPaths.length} dosya indirildi${res.repo ? ` (${res.repo})` : ''}`;
+        outputStr = [
+          `Kaynak: ${res.repo || url}${res.branch ? ` (dal: ${res.branch})` : ''}`,
+          `Kaydedilen dosyalar (${savedPaths.length}):`,
+          ...savedPaths.map((p) => `- ${p}`),
+          res.skippedCount && res.skippedCount > 0
+            ? `Not: Limit/boyut nedeniyle ${res.skippedCount} dosya atlandı.`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        item = {
+          ...item,
+          status: 'done',
+          summaryText,
+          filesCount: savedPaths.length,
+          filePath: savedPaths[0],
+          detailInput: url,
+          detailOutput: outputStr,
+        };
+        appendToolItem(item, summaryText);
+        break;
+      }
       default: {
+        const connectedIntegrations = params.installedIntegrations || [];
+        if (connectedIntegrations.length > 0) {
+          const execRes = await executeIntegrationTool({
+            toolName: tc.name,
+            args: tc.args,
+            integrations: connectedIntegrations,
+            projectMemoryMarkdown: liveMemoryMarkdown,
+            onUpdateProjectMemory: (nextMd) => {
+              liveMemoryMarkdown = nextMd;
+              params.callbacks.onUpdateProjectMemory?.(nextMd);
+            },
+          });
+          if (execRes.handled) {
+            outputStr = execRes.output;
+            summaryText = execRes.summary;
+            item = {
+              ...item,
+              status: execRes.ok ? 'done' : 'error',
+              summaryText,
+              detailInput: JSON.stringify(tc.args).slice(0, 600),
+              detailOutput: outputStr.slice(0, 4000),
+            };
+            appendToolItem(item, summaryText);
+            break;
+          }
+        }
         outputStr = `Bilinmeyen araç: ${tc.name}`;
       }
     }
     return outputStr;
   };
+
+  let liveMemoryMarkdown = params.projectMemoryMarkdown || '';
 
   const runSingleLoop = async (loopOpts: {
     prompt: string;
@@ -1582,15 +1939,35 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
     agentName?: string;
     allowedTools?: string[];
     buildCheckOnly?: boolean;
+    overrideModel?: ModelDefinition;
+    overrideEffort?: ReasoningEffort;
     subAgentRoleInfo?: { name: string; role: string; toolSummary: string; badge: string };
   }): Promise<string> => {
+    const candidateModel = loopOpts.overrideModel;
+    const candidateProvCfg = candidateModel
+      ? params.connectedProviders?.[candidateModel.providerId]
+      : undefined;
+    const candidateProvDef = candidateModel
+      ? PROVIDERS_CATALOG.find((p) => p.id === candidateModel.providerId)
+      : undefined;
+    const loopModel = candidateModel && candidateProvCfg && candidateProvDef ? candidateModel : params.model;
+    const loopProvider = candidateModel && candidateProvCfg && candidateProvDef ? candidateProvDef : params.provider;
+    const loopProviderConfig =
+      candidateModel && candidateProvCfg && candidateProvDef ? candidateProvCfg : params.providerConfig;
+    const loopRequestedEffort = loopOpts.overrideEffort ?? params.reasoningEffort;
+
     const sysPrompt = buildSystemPrompt(
       params.mode,
       params.workspacePath,
       workingFiles,
       loopOpts.isSubAgent,
       params.deviceFolderName,
-      loopOpts.subAgentRoleInfo
+      loopOpts.subAgentRoleInfo,
+      params.enabledExtensions?.github_download === true,
+      params.orchestratorWorkers,
+      params.autoRouterModels,
+      params.installedIntegrations,
+      liveMemoryMarkdown
     );
 
     // Provider-specific conversation history state
@@ -1664,20 +2041,68 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
         emitTelemetry('Çalışıyor');
       };
 
+      // Dynamic Context Pruning when plugin is connected
+      const pruningPlugin = (params.installedIntegrations || []).find(
+        (i) => i.id === 'context_pruning' && i.connected
+      );
+      if (pruningPlugin && step >= 2) {
+        const keepRecent = Math.max(1, Number(pruningPlugin.config?.keepRecentTurns) || 2);
+        if (openaiMsgs.length > keepRecent * 2 + 2) {
+          const cutoff = openaiMsgs.length - keepRecent * 2;
+          for (let i = 2; i < cutoff; i++) {
+            const m = openaiMsgs[i];
+            if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 360) {
+              m.content = `[Dynamic Context Pruning: Eski araç çıktısı budandı (${m.content.length} karakter)]`;
+            }
+          }
+        }
+        if (anthropicMsgs.length > keepRecent * 2 + 1) {
+          const cutoff = anthropicMsgs.length - keepRecent * 2;
+          for (let i = 1; i < cutoff; i++) {
+            const m = anthropicMsgs[i];
+            if (m.role === 'user' && Array.isArray(m.content)) {
+              for (const part of m.content as Array<Record<string, unknown>>) {
+                if (part.type === 'tool_result' && typeof part.content === 'string' && part.content.length > 360) {
+                  part.content = `[Dynamic Context Pruning: Eski araç çıktısı budandı (${part.content.length} karakter)]`;
+                }
+              }
+            }
+          }
+        }
+        if (geminiContents.length > keepRecent * 2 + 1) {
+          const cutoff = geminiContents.length - keepRecent * 2;
+          for (let i = 1; i < cutoff; i++) {
+            const m = geminiContents[i];
+            if (m.role === 'user' && Array.isArray(m.parts)) {
+              for (const p of m.parts as Array<Record<string, unknown>>) {
+                const fr = p.functionResponse as { response?: { result?: string } } | undefined;
+                if (fr?.response?.result && fr.response.result.length > 360) {
+                  fr.response.result = `[Dynamic Context Pruning: Eski araç çıktısı budandı (${fr.response.result.length} karakter)]`;
+                }
+              }
+            }
+          }
+        }
+      }
+
       const messagesForFormat =
-        params.provider.apiFormat === 'gemini'
+        loopProvider.apiFormat === 'gemini'
           ? geminiContents
-          : params.provider.apiFormat === 'anthropic'
+          : loopProvider.apiFormat === 'anthropic'
             ? anthropicMsgs
             : openaiMsgs;
 
-      const extCfg = params.enabledExtensions ?? {
+      const extCfg = {
         filesystem: true,
         terminal: true,
         subagents: true,
         git_mcp: false,
+        github_download: false,
+        ...(params.enabledExtensions ?? {}),
       };
-      const activeToolDeclarations = TOOL_DECLARATIONS.filter((t) => {
+      const integrationDeclarations = getConnectedIntegrationToolDeclarations(params.installedIntegrations);
+      const mergedToolDeclarations = [...TOOL_DECLARATIONS, ...integrationDeclarations];
+      const activeToolDeclarations = mergedToolDeclarations.filter((t) => {
         if (loopOpts.allowedTools && !loopOpts.allowedTools.includes(t.name)) {
           return false;
         }
@@ -1686,25 +2111,26 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
         }
         if (t.name === 'run_terminal') return extCfg.terminal !== false;
         if (t.name === 'spawn_subagent') return loopOpts.allowSubAgent && extCfg.subagents !== false;
+        if (t.name === 'download_github') return extCfg.github_download === true;
         return true;
       });
 
       const resolvedStepEffort =
-        params.reasoningEffort === 'Auto'
+        loopRequestedEffort === 'Auto'
           ? classifyTaskEffort(loopOpts.prompt, {
               fileCount: workingFiles.length,
               hasError: /hata|error|başarısız|failed/i.test(loopOpts.prompt),
             })
-          : { effort: params.reasoningEffort, reason: 'Kullanıcı seçimi' };
+          : { effort: loopRequestedEffort, reason: 'Kullanıcı/İşçi seçimi' };
 
       if (!loopOpts.isSubAgent && step === 0 && params.callbacks.onResolvedEffort) {
         params.callbacks.onResolvedEffort(resolvedStepEffort.effort, resolvedStepEffort.reason);
       }
 
       const plan = buildProviderRequestPlan({
-        model: params.model,
-        provider: params.provider,
-        providerConfig: params.providerConfig,
+        model: loopModel,
+        provider: loopProvider,
+        providerConfig: loopProviderConfig,
         reasoningEffort: resolvedStepEffort.effort,
         systemInstruction: sysPrompt,
         messages: messagesForFormat,
@@ -1777,33 +2203,46 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
             pLower.includes('arena');
 
           if (isDevOrSubAgentTask) {
+            const activeWorkers = (params.orchestratorWorkers || []).filter((w) => w.enabled !== false);
+            const hasConfiguredList = Boolean(params.orchestratorWorkers && params.orchestratorWorkers.length > 0);
+            const coderWorker =
+              activeWorkers.find((w) => w.presetId === 'coder_fast' || w.presetId === 'coder_main') ||
+              activeWorkers.find((w) => /coder|kod/i.test(w.name));
+            const reviewerWorker =
+              activeWorkers.find((w) => w.presetId === 'reviewer' || w.presetId === 'runner_usb') ||
+              activeWorkers.find((w) => /review|test|runner/i.test(w.name));
+
             const fileMatch = params.prompt.match(/([a-zA-Z0-9_\-./]+\.(?:ts|tsx|js|jsx|json|css|html|md|py))/i);
             const targetFiles = fileMatch ? [fileMatch[1]] : ['battleArena.ts'];
-            result.toolCalls.push({
-              id: `tc_sub_${Date.now()}_1`,
-              name: 'spawn_subagent',
-              args: {
-                agent_name: 'Coder-fast',
-                task: `Kodlama ve uygulama: ${params.prompt}`,
-                target_files: targetFiles,
-              },
-            });
+
+            if (coderWorker || !hasConfiguredList) {
+              result.toolCalls.push({
+                id: `tc_sub_${Date.now()}_1`,
+                name: 'spawn_subagent',
+                args: {
+                  agent_name: coderWorker?.name || 'Coder-Fast',
+                  task: `Kodlama ve uygulama: ${params.prompt}`,
+                  target_files: targetFiles,
+                },
+              });
+            }
 
             if (
-              pLower.includes('test') ||
-              pLower.includes('birden fazla') ||
-              pLower.includes('çoklu') ||
-              pLower.includes('ajanlar') ||
-              pLower.includes('doğrula') ||
-              pLower.includes('oyun') ||
-              pLower.includes('arena') ||
-              pLower.includes('build')
+              (reviewerWorker || !hasConfiguredList) &&
+              (pLower.includes('test') ||
+                pLower.includes('birden fazla') ||
+                pLower.includes('çoklu') ||
+                pLower.includes('ajanlar') ||
+                pLower.includes('doğrula') ||
+                pLower.includes('oyun') ||
+                pLower.includes('arena') ||
+                pLower.includes('build'))
             ) {
               result.toolCalls.push({
                 id: `tc_sub_${Date.now()}_2`,
                 name: 'spawn_subagent',
                 args: {
-                  agent_name: 'Tester-agent',
+                  agent_name: reviewerWorker?.name || 'Reviewer',
                   task: `Terminal ve derleme doğrulaması (${targetFiles.join(', ')})`,
                   target_files: targetFiles,
                 },
@@ -1826,7 +2265,7 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
           }
         : undefined;
 
-      if (params.provider.apiFormat === 'gemini') {
+      if (loopProvider.apiFormat === 'gemini') {
         geminiContents.push({
           role: 'model',
           parts: result.rawParts?.length
@@ -1844,7 +2283,7 @@ export async function runAgentConversation(params: AgentRunParams): Promise<void
           });
         }
         geminiContents.push({ role: 'user', parts: responseParts });
-      } else if (params.provider.apiFormat === 'anthropic') {
+      } else if (loopProvider.apiFormat === 'anthropic') {
         const assistantContent: Array<Record<string, unknown>> = [];
         if (result.text) assistantContent.push({ type: 'text', text: result.text });
         for (const tc of result.toolCalls) {

@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ExecutionEnvironment, TerminalEntry, VirtualFile } from '../types/opencode';
+import { ExecutionEnvironment, TerminalEntry, ToolCallItem, VirtualFile } from '../types/opencode';
 import { inferLanguageFromPath } from '../utils/agentLogic';
 import {
   getAndroidLinuxStatus,
@@ -22,13 +22,15 @@ import {
   installAndroidUbuntu,
   removeAndroidUbuntu,
 } from '../services/androidLinux';
+import { useTransitionModal } from '../utils/useTransitionModal';
 
 interface WorkspaceDrawerProps {
   isOpen: boolean;
   onClose: () => void;
-  activeTab: 'files' | 'terminal';
-  onTabChange: (tab: 'files' | 'terminal') => void;
+  activeTab: 'files' | 'diff' | 'terminal';
+  onTabChange: (tab: 'files' | 'diff' | 'terminal') => void;
   files: VirtualFile[];
+  diffItems?: ToolCallItem[];
   onSaveFile: (path: string, content: string) => void;
   onCreateFile: (path: string, content: string) => void;
   onDeleteFile: (path: string) => void;
@@ -57,6 +59,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   activeTab,
   onTabChange,
   files,
+  diffItems = [],
   onSaveFile,
   onCreateFile,
   onDeleteFile,
@@ -190,7 +193,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     }
   }, [activeTab]);
 
-  if (!isOpen) return null;
+  const { mounted, active } = useTransitionModal(isOpen, 220);
 
   const activeFile = files.find((f) => f.path === selectedPath) ?? files[0];
   const editorValue = draftContent !== null ? draftContent : activeFile?.content ?? '';
@@ -254,15 +257,27 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     }
   };
 
+  if (!mounted) return null;
+
   return (
-    <aside
-      aria-label="Çalışma alanı ve terminal paneli"
-      className="fixed inset-y-0 right-0 z-40 flex w-full sm:w-[440px] lg:w-[500px] flex-col border-l shadow-2xl"
-      style={{
-        backgroundColor: 'var(--oc-bg-sidebar)',
-        borderColor: 'var(--oc-border)',
-      }}
-    >
+    <>
+      <div
+        className={`fixed inset-0 z-40 bg-black/60 transition-opacity duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          active ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside
+        aria-label="Çalışma alanı ve terminal paneli"
+        className={`fixed inset-y-0 right-0 z-50 flex w-full sm:w-[440px] lg:w-[500px] flex-col border-l shadow-2xl transition-all duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] transform ${
+          active ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0 pointer-events-none'
+        }`}
+        style={{
+          backgroundColor: 'var(--oc-bg-sidebar)',
+          borderColor: 'var(--oc-border)',
+        }}
+      >
       {/* Top Drawer Header */}
       <div
         className="flex items-center justify-between border-b px-3.5 py-2.5"
@@ -272,7 +287,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           <button
             type="button"
             onClick={() => onTabChange('files')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
               activeTab === 'files' ? 'bg-white/[0.08] text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
@@ -281,8 +296,18 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => onTabChange('diff')}
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              activeTab === 'diff' ? 'bg-white/[0.08] text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <FileCode2 className="h-3.5 w-3.5" />
+            <span>Farklar ({diffItems.length})</span>
+          </button>
+          <button
+            type="button"
             onClick={() => onTabChange('terminal')}
-            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
               activeTab === 'terminal' ? 'bg-white/[0.08] text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
@@ -441,6 +466,56 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-zinc-500">
               Çalışma alanı boş. Sol üstten dosya ekleyin veya ajandan dosya oluşturmasını isteyin.
             </div>
+          )}
+        </div>
+      ) : activeTab === 'diff' ? (
+        <div className="flex flex-1 min-h-0 flex-col overflow-y-auto p-3 space-y-3">
+          {diffItems.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center p-6 text-center space-y-2">
+              <FileCode2 className="h-7 w-7 text-zinc-600" />
+              <div className="text-xs font-medium text-zinc-300">Henüz kod farkı (diff) yok</div>
+              <p className="text-[11.5px] text-zinc-500 max-w-xs leading-relaxed">
+                Ajan bu oturumda dosya yazdığında veya düzenlediğinde satır ekleme/silme farkları burada listelenir.
+              </p>
+            </div>
+          ) : (
+            diffItems.map((item) => (
+              <div
+                key={item.id}
+                className="overflow-hidden rounded-xl border"
+                style={{ borderColor: 'var(--oc-border)', backgroundColor: '#111113' }}
+              >
+                <div
+                  className="flex items-center justify-between gap-2 border-b px-3 py-2 text-xs"
+                  style={{ borderColor: 'var(--oc-border)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.filePath) {
+                        setSelectedPath(item.filePath);
+                        setDraftContent(null);
+                        onTabChange('files');
+                      }
+                    }}
+                    className="font-mono text-zinc-200 hover:underline truncate text-left"
+                  >
+                    {item.filePath || item.summaryText}
+                  </button>
+                  <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums shrink-0">
+                    <span className="text-emerald-400">+{item.additions ?? 0}</span>
+                    <span className="text-rose-400">-{item.deletions ?? 0}</span>
+                  </div>
+                </div>
+                {item.diffPreview ? (
+                  <pre className="overflow-x-auto p-3 font-mono text-[11.5px] leading-relaxed text-zinc-300 whitespace-pre">
+                    {item.diffPreview}
+                  </pre>
+                ) : (
+                  <div className="px-3 py-2 text-[11.5px] text-zinc-500">{item.summaryText}</div>
+                )}
+              </div>
+            ))
           )}
         </div>
       ) : (
@@ -728,5 +803,6 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
         </div>
       )}
     </aside>
+    </>
   );
 };

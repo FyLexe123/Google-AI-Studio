@@ -21,9 +21,29 @@ export interface WebFetchResponse {
   error?: string;
 }
 
+export interface GitHubDownloadedFile {
+  path: string;
+  content: string;
+}
+
+export interface GitHubDownloadResponse {
+  ok: boolean;
+  repo?: string;
+  branch?: string;
+  files: GitHubDownloadedFile[];
+  skippedCount?: number;
+  error?: string;
+}
+
 export interface AndroidWebBridge {
   searchWeb: (query: string, maxResults: number) => string; // JSON WebSearchResponse
   fetchWebPage: (url: string) => string; // JSON WebFetchResponse
+  downloadFromGitHub?: (url: string, branch: string, maxFiles: number) => string; // JSON GitHubDownloadResponse
+  openExternalBrowser?: (url: string) => boolean;
+  copyToClipboard?: (text: string) => boolean;
+  githubDeviceStart?: (clientId: string, scope: string) => string;
+  githubDevicePoll?: (clientId: string, deviceCode: string) => string;
+  githubFetchUserRepos?: (accessToken: string) => string;
 }
 
 declare global {
@@ -146,4 +166,52 @@ export function formatWebSearchResults(resp: WebSearchResponse): string {
         `${idx + 1}. **${r.title}**\n   URL: ${r.url}${r.snippet ? `\n   Özet: ${r.snippet}` : ''}`
     )
     .join('\n\n');
+}
+
+/**
+ * Downloads raw file(s) or public repository text files from GitHub
+ * via the native Android APK bridge or built-in `/api/github-download` endpoint.
+ */
+export async function downloadFromGitHub(
+  url: string,
+  branch = '',
+  maxFiles = 20
+): Promise<GitHubDownloadResponse> {
+  const cleanUrl = url.trim();
+  if (!cleanUrl) {
+    return { ok: false, files: [], error: 'GitHub URL veya sahip/repo adı gereklidir.' };
+  }
+  const safeLimit = Math.min(40, Math.max(1, Math.round(maxFiles || 20)));
+
+  if (hasAndroidWebBridge() && window.AndroidWeb?.downloadFromGitHub) {
+    try {
+      const raw = window.AndroidWeb.downloadFromGitHub(cleanUrl, branch.trim(), safeLimit);
+      return JSON.parse(raw) as GitHubDownloadResponse;
+    } catch (err) {
+      return { ok: false, files: [], error: (err as Error).message };
+    }
+  }
+
+  try {
+    const res = await fetch('/api/github-download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: cleanUrl, branch: branch.trim(), maxFiles: safeLimit }),
+    });
+    const data = (await res.json()) as GitHubDownloadResponse;
+    if (!res.ok) {
+      return {
+        ok: false,
+        files: [],
+        error: data.error || `HTTP ${res.status}`,
+      };
+    }
+    return data;
+  } catch (err) {
+    return {
+      ok: false,
+      files: [],
+      error: (err as Error).message || 'GitHub indirme isteği başarısız oldu.',
+    };
+  }
 }

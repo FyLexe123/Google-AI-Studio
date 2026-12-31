@@ -2,13 +2,16 @@ package com.opencode.mobile
 
 import android.content.Context
 import android.net.Uri
+import android.system.Os
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -54,7 +57,15 @@ class UbuntuRuntime(private val context: Context) {
 
     private fun getProotBinary(): File? {
         val candidate = File(context.applicationInfo.nativeLibraryDir, "libproot.so")
-        return if (candidate.exists() && candidate.canExecute()) candidate else null
+        if (!candidate.exists()) return null
+        if (!candidate.canExecute()) {
+            try {
+                candidate.setExecutable(true, false)
+            } catch (_: Exception) {
+                // ignore
+            }
+        }
+        return if (candidate.canExecute()) candidate else null
     }
 
     fun getStatusJson(): String {
@@ -338,86 +349,240 @@ class UbuntuRuntime(private val context: Context) {
         }
     }
 
-    private fun extractTarGz(gzFile: File, destDir: File) {
-        val sysTar = listOf("/system/bin/tar", "/system/xbin/tar").firstOrNull { File(it).exists() }
-        if (sysTar != null) {
-            val pb = ProcessBuilder(
-                sysTar, "-xzf", gzFile.absolutePath,
-                "-C", destDir.absolutePath,
-                "--exclude=dev/*", "--exclude=./dev/*"
-            )
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            proc.waitFor(120, TimeUnit.SECONDS)
-            if (File(destDir, "bin/sh").exists()) return
+    private fun readFully(inp: InputStream, buf: ByteArray, length: Int): Int {
+        var total = 0
+        while (total < length) {
+            val r = inp.read(buf, total, length - total)
+            if (r < 0) break
+            total += r
         }
-        GZIPInputStream(BufferedInputStream(FileInputStream(gzFile))).use { gis ->
-            val header = ByteArray(512)
-            while (true) {
-                var readTotal = 0
-                while (readTotal < 512) {
-                    val r = gis.read(header, readTotal, 512 - readTotal)
-                    if (r < 0) return
-                    readTotal += r
-                }
-                if (header.all { it == 0.toByte() }) break
-                val name = String(header, 0, 100, StandardCharsets.UTF_8).trimEnd('\u0000')
-                val sizeStr = String(header, 124, 12, StandardCharsets.UTF_8).trim('\u0000', ' ')
-                val size = if (sizeStr.isEmpty()) 0L else sizeStr.toLong(8)
-                val typeFlag = header[156].toInt().toChar()
+        return total
+    }
 
-                val cleanName = name.removePrefix("./")
-                if (cleanName.isNotEmpty() && !cleanName.startsWith("dev/")) {
-                    val outFile = File(destDir, cleanName)
-                    if (outFile.canonicalPath.startsWith(destDir.canonicalPath)) {
-                        when (typeFlag) {
-                            '5' -> outFile.mkdirs()
-                            '0', '\u0000' -> {
-                                outFile.parentFile?.mkdirs()
-                                FileOutputStream(outFile).use { fos ->
-                                    var remaining = size
-                                    val buf = ByteArray(8192)
-                                    while (remaining > 0) {
-                                        val toRead = minOf(remaining, buf.size.toLong()).toInt()
-                                        val r = gis.read(buf, 0, toRead)
-                                        if (r < 0) break
-                                        fos.write(buf, 0, r)
-                                        remaining -= r
-                                    }
-                                }
-                                val modeStr = String(header, 100, 8, StandardCharsets.UTF_8).trim('\u0000', ' ')
-                                if (modeStr.isNotEmpty()) {
-                                    val mode = modeStr.toIntOrNull(8) ?: 0
-                                    if ((mode and 0b001000000) != 0) outFile.setExecutable(true, false)
+    private fun drainBytes(inp: InputStream, bytesToDrain: Long) {
+        var remaining = bytesToDrain
+        val scratch = ByteArray(8192)
+        while (remaining > 0) {
+            val toRead = minOf(remaining, scratch.size.toLong()).toInt()
+            val r = inp.read(scratch, 0, toRead)
+            if (r < 0) break
+            remaining -= r
+        }
+    }
+
+    private fun readEntryText(inp: InputStream, size: Long): String {
+        val out = ByteArrayOutputStream()
+        var remaining = size
+        val buf = ByteArray(4096)
+        while (remaining > 0) {
+            val toRead = minOf(remaining, buf.size.toLong()).toInt()
+            val r = inp.read(buf, 0, toRead)
+            if (r < 0) break
+            out.write(buf, 0, r)
+            remaining -= r
+        }
+        return String(out.toByteArray(), StandardCharsets.UTF_8).trimEnd('\u0000')
+    }
+
+    private fun parseTarNumber(buf: ByteArray, offset: Int, length: Int): Long {
+        if ((buf[offset].toInt() and 0x80) != 0) {
+            // GNU/POSIX base-256 positive integer
+            var value = (buf[offset].toInt() and 0x7F).toLong()
+            for (i in 1 until length) {
+                value = (value shl 8) or (buf[offset + i].toInt() and 0xFF).toLong()
+            }
+            return value
+        }
+        val raw = String(buf, offset, length, StandardCharsets.US_ASCII)
+            .trim('\u0000', ' ')
+        return if (raw.isEmpty()) 0L else raw.toLongOrNull(8) ?: 0L
+    }
+
+    private fun parseCString(buf: ByteArray, offset: Int, length: Int): String {
+        var end = offset
+        val limit = offset + length
+        while (end < limit && buf[end] != 0.toByte()) {
+            end++
+        }
+        return String(buf, offset, end - offset, StandardCharsets.UTF_8)
+    }
+
+    private fun sanitizeTarPath(raw: String): String {
+        return raw.replace('\\', '/')
+            .trim()
+            .removePrefix("./")
+            .trimStart('/')
+            .split('/')
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .joinToString("/")
+    }
+
+    private fun applyPosixMode(file: File, mode: Int, isDir: Boolean) {
+        val masked = mode and 0xFFF
+        val finalMode = if (isDir) (masked or 0b111_000_000) else masked
+        if (finalMode > 0) {
+            try {
+                Os.chmod(file.absolutePath, finalMode)
+                return
+            } catch (_: Exception) {
+                // fallback below
+            }
+        }
+        if ((mode and 0b001_001_001) != 0 || isDir) {
+            try {
+                file.setExecutable(true, false)
+            } catch (_: Exception) {
+                // ignore
+            }
+        }
+    }
+
+    private fun extractTarGz(gzFile: File, destDir: File) {
+        val destCanonicalPath = destDir.canonicalPath
+        GZIPInputStream(BufferedInputStream(FileInputStream(gzFile), 64 * 1024)).use { gis ->
+            val header = ByteArray(512)
+            var pendingLongName: String? = null
+            var pendingLongLink: String? = null
+            var pendingPaxPath: String? = null
+            var pendingPaxLink: String? = null
+
+            while (true) {
+                val readHeader = readFully(gis, header, 512)
+                if (readHeader < 512) return
+                if (header.all { it == 0.toByte() }) break
+
+                val headerName = parseCString(header, 0, 100)
+                val prefix = parseCString(header, 345, 155)
+                val fullUstarName = if (prefix.isNotEmpty()) "$prefix/$headerName" else headerName
+                val mode = parseTarNumber(header, 100, 8).toInt()
+                val size = parseTarNumber(header, 124, 12).coerceAtLeast(0L)
+                val typeFlag = header[156].toInt().toChar()
+                val headerLinkName = parseCString(header, 157, 100)
+                val pad = (512L - (size % 512L)) % 512L
+
+                when (typeFlag) {
+                    'L' -> {
+                        pendingLongName = readEntryText(gis, size)
+                        drainBytes(gis, pad)
+                        continue
+                    }
+                    'K' -> {
+                        pendingLongLink = readEntryText(gis, size)
+                        drainBytes(gis, pad)
+                        continue
+                    }
+                    'x' -> {
+                        val paxText = readEntryText(gis, size)
+                        for (line in paxText.split('\n')) {
+                            val eq = line.indexOf('=')
+                            if (eq > 0) {
+                                val space = line.indexOf(' ')
+                                if (space in 1 until eq) {
+                                    val k = line.substring(space + 1, eq)
+                                    val v = line.substring(eq + 1)
+                                    if (k == "path") pendingPaxPath = v
+                                    if (k == "linkpath") pendingPaxLink = v
                                 }
                             }
-                            else -> {
-                                var remaining = size
-                                val buf = ByteArray(8192)
-                                while (remaining > 0) {
-                                    val r = gis.read(buf, 0, minOf(remaining, buf.size.toLong()).toInt())
-                                    if (r < 0) break
-                                    remaining -= r
+                        }
+                        drainBytes(gis, pad)
+                        continue
+                    }
+                    'g' -> {
+                        drainBytes(gis, size + pad)
+                        continue
+                    }
+                }
+
+                val rawPath = pendingPaxPath ?: pendingLongName ?: fullUstarName
+                val rawLink = pendingPaxLink ?: pendingLongLink ?: headerLinkName
+                pendingLongName = null
+                pendingLongLink = null
+                pendingPaxPath = null
+                pendingPaxLink = null
+
+                val cleanName = sanitizeTarPath(rawPath)
+                if (cleanName.isEmpty() || cleanName == "dev" || cleanName.startsWith("dev/")) {
+                    drainBytes(gis, size + pad)
+                    continue
+                }
+
+                val outFile = File(destDir, cleanName)
+                val safeTarget = outFile.canonicalPath.let {
+                    it == destCanonicalPath || it.startsWith("$destCanonicalPath${File.separator}")
+                }
+                if (!safeTarget) {
+                    drainBytes(gis, size + pad)
+                    continue
+                }
+
+                when (typeFlag) {
+                    '5' -> {
+                        outFile.mkdirs()
+                        applyPosixMode(outFile, mode, isDir = true)
+                        drainBytes(gis, size)
+                    }
+                    '0', '\u0000' -> {
+                        outFile.parentFile?.mkdirs()
+                        if (outFile.exists()) {
+                            outFile.delete()
+                        }
+                        FileOutputStream(outFile).use { fos ->
+                            var remaining = size
+                            val buf = ByteArray(16 * 1024)
+                            while (remaining > 0) {
+                                val toRead = minOf(remaining, buf.size.toLong()).toInt()
+                                val r = gis.read(buf, 0, toRead)
+                                if (r < 0) break
+                                fos.write(buf, 0, r)
+                                remaining -= r
+                            }
+                        }
+                        applyPosixMode(outFile, mode, isDir = false)
+                    }
+                    '2' -> {
+                        drainBytes(gis, size)
+                        if (rawLink.isNotEmpty()) {
+                            outFile.parentFile?.mkdirs()
+                            try {
+                                Os.remove(outFile.absolutePath)
+                            } catch (_: Exception) {
+                                outFile.delete()
+                            }
+                            try {
+                                Os.symlink(rawLink, outFile.absolutePath)
+                            } catch (_: Exception) {
+                                // ignore unsupported link errors
+                            }
+                        }
+                    }
+                    '1' -> {
+                        drainBytes(gis, size)
+                        val cleanLink = sanitizeTarPath(rawLink)
+                        if (cleanLink.isNotEmpty()) {
+                            val linkTargetFile = File(destDir, cleanLink)
+                            val linkSafe = linkTargetFile.canonicalPath.startsWith("$destCanonicalPath${File.separator}")
+                            if (linkSafe && linkTargetFile.exists()) {
+                                outFile.parentFile?.mkdirs()
+                                if (outFile.exists()) outFile.delete()
+                                try {
+                                    Os.link(linkTargetFile.absolutePath, outFile.absolutePath)
+                                } catch (_: Exception) {
+                                    try {
+                                        linkTargetFile.copyTo(outFile, overwrite = true)
+                                        applyPosixMode(outFile, mode, isDir = false)
+                                    } catch (_: Exception) {
+                                        // ignore
+                                    }
                                 }
                             }
                         }
                     }
-                } else {
-                    var remaining = size
-                    val buf = ByteArray(8192)
-                    while (remaining > 0) {
-                        val r = gis.read(buf, 0, minOf(remaining, buf.size.toLong()).toInt())
-                        if (r < 0) break
-                        remaining -= r
+                    else -> {
+                        drainBytes(gis, size)
                     }
                 }
-                val pad = (512 - (size % 512)) % 512
-                var skipped = 0L
-                while (skipped < pad) {
-                    val s = gis.skip(pad - skipped)
-                    if (s <= 0) break
-                    skipped += s
-                }
+                drainBytes(gis, pad)
             }
         }
     }

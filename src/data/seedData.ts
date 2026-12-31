@@ -36,6 +36,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     terminal: true,
     subagents: true,
     git_mcp: false,
+    github_download: false,
   },
   pairingRemoteAccess: false,
 };

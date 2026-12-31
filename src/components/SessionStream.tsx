@@ -8,14 +8,15 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Download,
   FileText,
   Globe,
   KeyRound,
   Loader2,
   Play,
   Search,
-  Sparkles,
   Terminal,
+  Zap,
 } from 'lucide-react';
 import {
   ChatMessage,
@@ -47,6 +48,7 @@ interface SessionStreamProps {
   ) => void;
   compactMode?: boolean;
   showTimestamps?: boolean;
+  codeModeTimeline?: boolean;
 }
 
 const SimpleMarkdown: React.FC<{ content: string }> = ({ content }) => {
@@ -67,7 +69,7 @@ const SimpleMarkdown: React.FC<{ content: string }> = ({ content }) => {
         return (
           <code
             key={i}
-            className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[12.5px] text-zinc-200"
+            className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[13px] text-zinc-100"
           >
             {tok.slice(1, -1)}
           </code>
@@ -78,7 +80,7 @@ const SimpleMarkdown: React.FC<{ content: string }> = ({ content }) => {
   };
 
   return (
-    <div className="space-y-2.5 text-[14px] leading-relaxed text-zinc-200">
+    <div className="space-y-3 text-[15px] leading-[1.6] text-zinc-100">
       {parts.map((part, idx) => {
         if (part.startsWith('```') && part.endsWith('```')) {
           const firstNl = part.indexOf('\n');
@@ -87,14 +89,14 @@ const SimpleMarkdown: React.FC<{ content: string }> = ({ content }) => {
           return (
             <div
               key={idx}
-              className="overflow-hidden rounded-lg border"
-              style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-code)' }}
+              className="my-3 overflow-hidden rounded-xl border"
+              style={{ borderColor: '#27272A', backgroundColor: '#111113' }}
             >
               <div
-                className="flex items-center justify-between border-b px-3 py-1.5 text-[11px] text-zinc-500"
-                style={{ borderColor: 'var(--oc-border)' }}
+                className="flex items-center justify-between border-b px-3.5 py-2 text-[11.5px] text-zinc-400"
+                style={{ borderColor: '#27272A' }}
               >
-                <span className="font-mono">{lang || 'code'}</span>
+                <span className="font-mono whitespace-nowrap">{lang || 'code'}</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -102,13 +104,17 @@ const SimpleMarkdown: React.FC<{ content: string }> = ({ content }) => {
                     setCopiedIdx(idx);
                     setTimeout(() => setCopiedIdx(null), 1500);
                   }}
-                  className="flex items-center gap-1 text-zinc-400 hover:text-zinc-200"
+                  className="flex items-center gap-1.5 text-zinc-400 hover:text-zinc-100 transition-colors whitespace-nowrap"
                 >
-                  {copiedIdx === idx ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                  {copiedIdx === idx ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
                   <span>{copiedIdx === idx ? 'Kopyalandı' : 'Kopyala'}</span>
                 </button>
               </div>
-              <pre className="overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed text-zinc-200">
+              <pre className="overflow-x-auto p-3.5 font-mono text-[12.5px] leading-relaxed text-zinc-200">
                 <code>{code}</code>
               </pre>
             </div>
@@ -117,33 +123,37 @@ const SimpleMarkdown: React.FC<{ content: string }> = ({ content }) => {
 
         const lines = part.split('\n');
         return (
-          <div key={idx} className="space-y-1.5">
+          <div key={idx} className="space-y-2">
             {lines.map((line, lIdx) => {
               const trimmed = line.trim();
               if (!trimmed) return <div key={lIdx} className="h-1" />;
               if (trimmed.startsWith('### ')) {
                 return (
-                  <h4 key={lIdx} className="pt-2 text-[14.5px] font-semibold text-zinc-100">
+                  <h4 key={lIdx} className="pt-2 text-[15.5px] font-semibold text-zinc-100">
                     {renderInline(trimmed.slice(4))}
                   </h4>
                 );
               }
               if (trimmed.startsWith('## ')) {
                 return (
-                  <h3 key={lIdx} className="pt-2 text-[15.5px] font-semibold text-zinc-100">
+                  <h3 key={lIdx} className="pt-2 text-[16.5px] font-semibold text-zinc-100">
                     {renderInline(trimmed.slice(3))}
                   </h3>
                 );
               }
               if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
                 return (
-                  <div key={lIdx} className="flex items-start gap-2 pl-1">
-                    <span className="mt-2 h-1 w-1 rounded-full bg-zinc-500 shrink-0" />
-                    <div>{renderInline(trimmed.slice(2))}</div>
+                  <div key={lIdx} className="flex items-start gap-2.5 pl-1">
+                    <span className="mt-2.5 h-1 w-1 rounded-full bg-zinc-500 shrink-0" />
+                    <div className="min-w-0 flex-1">{renderInline(trimmed.slice(2))}</div>
                   </div>
                 );
               }
-              return <p key={lIdx}>{renderInline(line)}</p>;
+              return (
+                <p key={lIdx} className="break-words">
+                  {renderInline(line)}
+                </p>
+              );
             })}
           </div>
         );
@@ -152,77 +162,77 @@ const SimpleMarkdown: React.FC<{ content: string }> = ({ content }) => {
   );
 };
 
-const ThinkingAccordion: React.FC<{
-  content: string;
-  durationSec: number;
-  isStreaming?: boolean;
-}> = ({ content, durationSec, isStreaming }) => {
-  // null = follow isStreaming state (open while thinking, collapsed when finished)
-  const [userToggled, setUserToggled] = useState<boolean | null>(null);
-
-  // Auto-collapse when done streaming unless user explicitly toggled it open
-  const isExpanded = userToggled !== null ? userToggled : Boolean(isStreaming);
-
-  return (
-    <div className="my-1.5 animate-fadeIn">
-      <button
-        type="button"
-        onClick={() => setUserToggled((prev) => (prev !== null ? !prev : !isExpanded))}
-        aria-expanded={isExpanded}
-        className="group flex items-center gap-2 rounded-md px-2 py-1 text-[12px] text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200 transition-colors"
-      >
-        {isStreaming ? (
-          <>
-            <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-violet-400 opacity-75" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-violet-500" />
-            </span>
-            <span className="font-medium text-violet-300">Düşünülüyor...</span>
-            <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{durationSec} sn</span>
-          </>
-        ) : (
-          <>
-            {isExpanded ? (
-              <ChevronDown className="h-3.5 w-3.5 text-zinc-400 transition-transform duration-200" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 text-zinc-500 group-hover:text-zinc-300 transition-transform duration-200" />
-            )}
-            <span className="font-medium text-zinc-300">Düşünce süreci</span>
-            <span className="font-mono text-[11px] text-zinc-500 tabular-nums">· {durationSec} sn</span>
-            <span className="text-[10px] text-zinc-500">({isExpanded ? 'gizlemek için tıkla' : 'açmak için tıkla'})</span>
-          </>
-        )}
-      </button>
-
-      {isExpanded && content && (
-        <div
-          className="mt-1.5 ml-2 border-l-2 border-violet-500/40 pl-3 py-1.5 font-mono text-[11.5px] leading-relaxed text-zinc-400 whitespace-pre-wrap animate-fadeIn"
-          style={{
-            backgroundColor: 'var(--oc-bg-subtle)',
-            borderRadius: '0 8px 8px 0',
-          }}
-        >
-          {content}
-        </div>
-      )}
-    </div>
-  );
+const iconForTool = (t: ToolCallItem['toolName']) => {
+  if (t === 'search_files' || t === 'grep_code_search') return <Search className="h-3 w-3 text-zinc-400" />;
+  if (
+    t === 'web_search' ||
+    t === 'fetch_webpage' ||
+    t === 'deep_web_search' ||
+    t === 'context7_docs' ||
+    t === 'browser_automate'
+  ) {
+    return <Globe className="h-3 w-3 text-cyan-400" />;
+  }
+  if (t.startsWith('mcp_') || t.startsWith('api_') || t.startsWith('hook_')) {
+    return <Globe className="h-3 w-3 text-violet-400" />;
+  }
+  if (t === 'download_github') return <Download className="h-3 w-3 text-emerald-400" />;
+  if (t === 'run_terminal') return <Terminal className="h-3 w-3 text-zinc-400" />;
+  return <FileText className="h-3 w-3 text-zinc-400" />;
 };
 
-const ToolBadgeGroup: React.FC<{ summaryLabel: string; items: ToolCallItem[] }> = ({
-  summaryLabel,
-  items,
+type ProcessBlock = Extract<
+  TimelineBlock,
+  { type: 'thinking' | 'tool_group' | 'subagent_event' | 'task_table' }
+>;
+
+function isProcessBlock(block: TimelineBlock): block is ProcessBlock {
+  return (
+    block.type === 'thinking' ||
+    block.type === 'tool_group' ||
+    block.type === 'subagent_event' ||
+    block.type === 'task_table'
+  );
+}
+
+const ProcessSummaryPill: React.FC<{
+  processBlocks: ProcessBlock[];
+  isStreaming?: boolean;
+  durationSec?: number;
+  statusLabel?: string;
+  onInspectSubAgent: (subAgentId: string) => void;
+  codeModeTimeline?: boolean;
+}> = ({
+  processBlocks,
+  isStreaming = false,
+  durationSec,
+  statusLabel,
+  onInspectSubAgent,
+  codeModeTimeline = true,
 }) => {
   const [expanded, setExpanded] = useState(false);
-  const singleEdit = items.length === 1 && (items[0].toolName === 'write_file' || items[0].toolName === 'apply_diff');
-  const firstEdit = singleEdit ? items[0] : null;
 
-  const iconForTool = (t: ToolCallItem['toolName']) => {
-    if (t === 'search_files') return <Search className="h-3 w-3 text-zinc-400" />;
-    if (t === 'web_search' || t === 'fetch_webpage') return <Globe className="h-3 w-3 text-cyan-400" />;
-    if (t === 'run_terminal') return <Terminal className="h-3 w-3 text-zinc-400" />;
-    return <FileText className="h-3 w-3 text-zinc-400" />;
-  };
+  if (processBlocks.length === 0) return null;
+
+  let stepCount = 0;
+  let thinkingSec = 0;
+  for (const blk of processBlocks) {
+    if (blk.type === 'thinking') {
+      stepCount += 1;
+      thinkingSec = Math.max(thinkingSec, blk.durationSec || 0);
+    } else if (blk.type === 'tool_group') {
+      stepCount += Math.max(1, blk.items.length);
+    } else if (blk.type === 'subagent_event') {
+      stepCount += 1;
+    } else if (blk.type === 'task_table') {
+      stepCount += blk.rows.length;
+    }
+  }
+
+  const totalSec = durationSec ?? thinkingSec;
+  const labelText = isStreaming
+    ? `${statusLabel || 'Çalışıyor'} · ${stepCount} adım${totalSec ? ` · ${totalSec} sn` : ''}`
+    : `${stepCount} adım tamamlandı${totalSec ? ` · ${totalSec} sn` : ''}`;
 
   return (
     <div className="my-1">
@@ -230,185 +240,134 @@ const ToolBadgeGroup: React.FC<{ summaryLabel: string; items: ToolCallItem[] }> 
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-[12.5px] text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200 transition-colors"
+        className="inline-flex max-w-full items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] text-zinc-300 hover:bg-white/[0.06] transition-colors"
+        style={{
+          borderColor: '#26262A',
+          backgroundColor: '#141417',
+        }}
       >
-        {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-        {firstEdit ? (
-          <span className="flex items-center gap-1.5 font-mono text-[12px]">
-            <span className="text-zinc-400">Düzenlendi</span>
-            <span className="text-zinc-200">{firstEdit.filePath}</span>
-            <span className="text-emerald-400 tabular-nums">+{firstEdit.additions ?? 0}</span>
-            <span className="text-rose-400 tabular-nums">-{firstEdit.deletions ?? 0}</span>
-          </span>
+        {isStreaming ? (
+          <Loader2 className="h-3 w-3 animate-spin text-violet-400 shrink-0" />
         ) : (
-          <span>{summaryLabel}</span>
+          <Zap className="h-3 w-3 text-violet-400 shrink-0" />
+        )}
+        <span className="truncate tabular-nums">{labelText}</span>
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
         )}
       </button>
 
       {expanded && (
         <div
-          className="mt-1.5 space-y-2 rounded-lg border p-3 text-xs"
-          style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-subtle)' }}
+          className="mt-2 space-y-2.5 rounded-xl border p-3 text-xs animate-fadeIn"
+          style={{ borderColor: '#26262A', backgroundColor: '#111113' }}
         >
-          {items.map((item) => (
-            <div key={item.id} className="space-y-1">
-              <div className="flex items-center gap-2 text-zinc-300 font-mono text-[11.5px]">
-                {iconForTool(item.toolName)}
-                <span>{item.summaryText}</span>
-              </div>
-              {item.diffPreview && (
-                <pre
-                  className="overflow-x-auto rounded border p-2 font-mono text-[11px] text-emerald-400"
-                  style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-code)' }}
+          {processBlocks.map((blk) => {
+            if (blk.type === 'thinking') {
+              return (
+                <div key={blk.id} className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-violet-300">
+                    <span>Düşünce süreci</span>
+                    <span className="font-mono text-zinc-500 tabular-nums">· {blk.durationSec} sn</span>
+                  </div>
+                  {blk.content && (
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-black/40 p-2.5 font-mono text-[11px] leading-relaxed text-zinc-400">
+                      {blk.content}
+                    </pre>
+                  )}
+                </div>
+              );
+            }
+
+            if (blk.type === 'tool_group') {
+              return (
+                <div key={blk.id} className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-zinc-300">{blk.summaryLabel}</div>
+                  {codeModeTimeline && (
+                    <div className="space-y-1.5 pl-1">
+                      {blk.items.map((item) => (
+                        <div key={item.id} className="space-y-1">
+                          <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-400">
+                            {iconForTool(item.toolName)}
+                            <span className="truncate">{item.summaryText}</span>
+                          </div>
+                          {item.diffPreview && (
+                            <pre className="overflow-x-auto rounded-lg bg-black/50 p-2 font-mono text-[10.5px] text-emerald-400">
+                              {item.diffPreview}
+                            </pre>
+                          )}
+                          {item.detailOutput && (
+                            <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-lg bg-black/50 p-2 font-mono text-[10.5px] text-zinc-400">
+                              {item.detailOutput}
+                            </pre>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            if (blk.type === 'subagent_event') {
+              const isStart = blk.eventKind === 'started';
+              return (
+                <button
+                  key={blk.id}
+                  type="button"
+                  onClick={() => onInspectSubAgent(blk.subAgentId)}
+                  className="flex w-full items-center gap-2 rounded-lg bg-white/[0.03] px-2.5 py-2 text-left text-[11.5px] hover:bg-white/[0.06] transition-colors"
                 >
-                  {item.diffPreview}
-                </pre>
-              )}
-              {item.detailOutput && (
-                <pre
-                  className="max-h-40 overflow-auto rounded border p-2 font-mono text-[11px] text-zinc-400 whitespace-pre-wrap"
-                  style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-code)' }}
-                >
-                  {item.detailOutput}
-                </pre>
-              )}
-            </div>
-          ))}
+                  {isStart ? (
+                    <Play className="h-3 w-3 text-amber-400 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="h-3 w-3 text-emerald-400 shrink-0" />
+                  )}
+                  <span className="font-medium text-violet-300 shrink-0">{blk.agentName}:</span>
+                  <span className="truncate text-zinc-300">{blk.taskTitle}</span>
+                  <ChevronRight className="ml-auto h-3.5 w-3.5 text-zinc-500 shrink-0" />
+                </button>
+              );
+            }
+
+            if (blk.type === 'task_table') {
+              return (
+                <div key={blk.id} className="space-y-1">
+                  {blk.rows.map((row) => (
+                    <div
+                      key={row.step}
+                      className="flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-400"
+                    >
+                      <span className="truncate">
+                        {row.step}. {row.file}
+                      </span>
+                      <span className="inline-flex items-center gap-1 shrink-0 text-zinc-300">
+                        {(row.status === 'writing' || row.status === 'running') && (
+                          <Loader2 className="h-3 w-3 animate-spin text-amber-400" />
+                        )}
+                        {row.status === 'done' && row.statusText !== '✅' && (
+                          <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                        )}
+                        {(row.status === 'pending_write' || row.status === 'waiting') && (
+                          <Clock className="h-3 w-3 text-amber-400/80" />
+                        )}
+                        {row.status === 'error' && <AlertTriangle className="h-3 w-3 text-rose-400" />}
+                        <span>{row.statusText}</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            }
+
+            return null;
+          })}
         </div>
       )}
     </div>
   );
-};
-
-const TimelineBlockRenderer: React.FC<{
-  block: TimelineBlock;
-  onInspectSubAgent: (subAgentId: string) => void;
-  onOpenProvidersSettings: (providerId?: string) => void;
-  models?: ModelDefinition[];
-  onResolveModelSwitch?: SessionStreamProps['onResolveModelSwitch'];
-}> = ({ block, onInspectSubAgent, onOpenProvidersSettings, models = [], onResolveModelSwitch }) => {
-  switch (block.type) {
-    case 'thinking':
-      return (
-        <ThinkingAccordion
-          content={block.content}
-          durationSec={block.durationSec}
-          isStreaming={block.isStreaming}
-        />
-      );
-    case 'text':
-      return <SimpleMarkdown content={block.content} />;
-    case 'tool_group':
-      return <ToolBadgeGroup summaryLabel={block.summaryLabel} items={block.items} />;
-    case 'subagent_event': {
-      const isStart = block.eventKind === 'started';
-      return (
-        <button
-          type="button"
-          onClick={() => onInspectSubAgent(block.subAgentId)}
-          className="my-1.5 flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-[13px] hover:bg-white/[0.04] transition-colors"
-          style={{
-            borderColor: 'var(--oc-border)',
-            backgroundColor: 'var(--oc-bg-subtle)',
-          }}
-        >
-          {isStart ? (
-            <Play className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-          ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-          )}
-          <span className="font-semibold text-zinc-200 shrink-0">
-            {isStart ? 'Başlatıldı' : 'Tamamlandı'}
-          </span>
-          <span className="font-medium text-violet-300 shrink-0">{block.agentName}:</span>
-          <span className="truncate text-zinc-400">{block.taskTitle}</span>
-          <ChevronRight className="ml-auto h-3.5 w-3.5 text-zinc-500 shrink-0" />
-        </button>
-      );
-    }
-    case 'task_table':
-      return (
-        <div
-          className="my-2 overflow-hidden rounded-lg border"
-          style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-subtle)' }}
-        >
-          <table className="w-full text-left text-[12.5px]">
-            <thead>
-              <tr className="border-b text-zinc-500" style={{ borderColor: 'var(--oc-border)' }}>
-                <th className="w-16 px-3 py-2 font-medium">Adım</th>
-                <th className="px-3 py-2 font-medium">Dosya</th>
-                <th className="px-3 py-2 font-medium">Durum</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/[0.04]">
-              {block.rows.map((row) => (
-                <tr key={row.step} className="hover:bg-white/[0.02]">
-                  <td className="px-3 py-2 font-mono tabular-nums text-zinc-400">{row.step}</td>
-                  <td className="px-3 py-2 font-mono text-zinc-200">{row.file}</td>
-                  <td className="px-3 py-2">
-                    <span className="inline-flex items-center gap-1.5 text-zinc-300">
-                      {row.status === 'done' && row.statusText !== '✅' && (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                      )}
-                      {(row.status === 'writing' || row.status === 'running') && (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-                      )}
-                      {(row.status === 'pending_write' || row.status === 'waiting') && (
-                        <Clock className="h-3.5 w-3.5 text-amber-400/80" />
-                      )}
-                      {row.status === 'error' && <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />}
-                      <span>{row.statusText}</span>
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
-    case 'notice':
-      return (
-        <div
-          className="my-2 rounded-xl border p-4"
-          style={{
-            borderColor: block.variant === 'error' ? 'rgba(244,63,94,0.35)' : 'var(--oc-border-strong)',
-            backgroundColor: 'var(--oc-bg-elevated)',
-          }}
-        >
-          <div className="flex items-start gap-3">
-            {block.variant === 'missing_key' ? (
-              <KeyRound className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
-            ) : block.variant === 'info' ? (
-              <Bot className="mt-0.5 h-4 w-4 text-violet-400 shrink-0" />
-            ) : (
-              <AlertTriangle className="mt-0.5 h-4 w-4 text-rose-400 shrink-0" />
-            )}
-            <div className="flex-1 space-y-2">
-              <div className="text-[13.5px] font-medium text-zinc-100">{block.title}</div>
-              <p className="whitespace-pre-wrap text-[12.5px] text-zinc-400 leading-relaxed">{block.description}</p>
-              {block.variant === 'missing_key' && (
-                <button
-                  type="button"
-                  onClick={() => onOpenProvidersSettings(block.providerId)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-black hover:bg-white transition-colors"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>API Anahtarı Bağla</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      );
-    case 'model_switch_request':
-      return (
-        <ModelSwitchApprovalCard
-          block={block}
-          models={models}
-          onResolve={onResolveModelSwitch}
-        />
-      );
-  }
 };
 
 const ModelSwitchApprovalCard: React.FC<{
@@ -421,9 +380,8 @@ const ModelSwitchApprovalCard: React.FC<{
   const [customEffort, setCustomEffort] = useState<ReasoningEffort>(block.proposedEffort);
 
   return (
-    <div className="my-2 rounded-xl border border-violet-500/35 bg-violet-500/10 p-3.5 space-y-2.5 animate-fadeIn">
-      <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-zinc-100 leading-snug">
-        <span>🔄</span>
+    <div className="my-2 rounded-2xl border border-violet-500/35 bg-violet-500/10 p-3.5 space-y-2.5 animate-fadeIn">
+      <div className="flex flex-wrap items-center gap-1.5 text-[13px] text-zinc-100 leading-snug">
         <span className="font-semibold text-violet-300">Orkestratör Önerisi:</span>
         <span>
           <strong className="text-zinc-100">{block.agentName}</strong> ({block.reason}) →{' '}
@@ -435,7 +393,7 @@ const ModelSwitchApprovalCard: React.FC<{
       </div>
 
       {block.status !== 'pending' ? (
-        <div className="text-[11px] font-medium text-emerald-400">
+        <div className="text-[11.5px] font-medium text-emerald-400">
           {block.status === 'approved'
             ? `✓ Onaylandı: ${block.proposedModelName} (${block.proposedEffort}) ile devam edildi.`
             : block.status === 'custom'
@@ -444,25 +402,25 @@ const ModelSwitchApprovalCard: React.FC<{
         </div>
       ) : (
         <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => onResolve?.(block.requestId, 'approve')}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-emerald-500 transition-colors"
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 transition-colors"
             >
               Onayla
             </button>
             <button
               type="button"
               onClick={() => onResolve?.(block.requestId, 'keep')}
-              className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 hover:bg-white/[0.1] transition-colors"
+              className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/[0.1] transition-colors"
             >
               Mevcut Modelle Devam Et
             </button>
             <button
               type="button"
               onClick={() => setPickingCustom((v) => !v)}
-              className="rounded-lg border border-violet-500/35 bg-violet-500/15 px-3 py-1.5 text-[11.5px] font-medium text-violet-200 hover:bg-violet-500/25 transition-colors"
+              className="rounded-lg border border-violet-500/35 bg-violet-500/15 px-3 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-500/25 transition-colors"
             >
               Farklı Model Seç
             </button>
@@ -494,14 +452,14 @@ const ModelSwitchApprovalCard: React.FC<{
               >
                 {(['Auto', 'None', 'Low', 'Medium', 'High'] as ReasoningEffort[]).map((ef) => (
                   <option key={ef} value={ef} className="bg-zinc-900">
-                    {ef === 'Auto' ? '⚡ Otomatik' : ef}
+                    {ef === 'Auto' ? 'Otomatik' : ef}
                   </option>
                 ))}
               </select>
               <button
                 type="button"
                 onClick={() => onResolve?.(block.requestId, 'custom', customKey, customEffort)}
-                className="rounded-lg bg-violet-600 px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-violet-500"
+                className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500"
               >
                 Uygula
               </button>
@@ -513,6 +471,107 @@ const ModelSwitchApprovalCard: React.FC<{
   );
 };
 
+const NoticeCard: React.FC<{
+  block: Extract<TimelineBlock, { type: 'notice' }>;
+  onOpenProvidersSettings: (providerId?: string) => void;
+}> = ({ block, onOpenProvidersSettings }) => (
+  <div
+    className="my-2 rounded-2xl border p-4"
+    style={{
+      borderColor: block.variant === 'error' ? 'rgba(244,63,94,0.35)' : '#27272A',
+      backgroundColor: '#111113',
+    }}
+  >
+    <div className="flex items-start gap-3">
+      {block.variant === 'missing_key' ? (
+        <KeyRound className="mt-0.5 h-4 w-4 text-amber-400 shrink-0" />
+      ) : block.variant === 'info' ? (
+        <Bot className="mt-0.5 h-4 w-4 text-violet-400 shrink-0" />
+      ) : (
+        <AlertTriangle className="mt-0.5 h-4 w-4 text-rose-400 shrink-0" />
+      )}
+      <div className="flex-1 space-y-2">
+        <div className="text-[13.5px] font-medium text-zinc-100">{block.title}</div>
+        <p className="whitespace-pre-wrap text-[12.5px] text-zinc-400 leading-relaxed">{block.description}</p>
+        {block.variant === 'missing_key' && (
+          <button
+            type="button"
+            onClick={() => onOpenProvidersSettings(block.providerId)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-black hover:bg-white transition-colors"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span>API Anahtarı Bağla</span>
+          </button>
+        )}
+      </div>
+    </div>
+  </div>
+);
+
+function copyTextSafely(text: string): boolean {
+  if (!text) return false;
+  try {
+    const win = window as Window & {
+      AndroidWeb?: { copyToClipboard?: (val: string) => boolean };
+    };
+    if (win.AndroidWeb?.copyToClipboard) {
+      const ok = win.AndroidWeb.copyToClipboard(text);
+      if (ok) return true;
+    }
+  } catch {
+    // ignore and try browser APIs
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function buildModelFooterLabel(params: {
+  modelName?: string;
+  reasoningEffort?: ReasoningEffort;
+  resolvedEffort?: string;
+  autoEffortReason?: string;
+}): string {
+  const name = params.modelName?.trim() || 'Model';
+  const isRouted = params.reasoningEffort === 'Auto' && Boolean(params.autoEffortReason);
+  const effortTag =
+    params.reasoningEffort && params.reasoningEffort !== 'Auto'
+      ? params.reasoningEffort
+      : params.resolvedEffort && params.resolvedEffort !== 'None'
+        ? params.resolvedEffort
+        : '';
+  const base = isRouted ? `Router → ${name}` : name;
+  return effortTag ? `${base} · ${effortTag}` : base;
+}
+
+function extractResponseCopyText(blocks: TimelineBlock[], fallbackContent?: string): string {
+  const textParts = blocks
+    .filter((b): b is Extract<TimelineBlock, { type: 'text' }> => b.type === 'text')
+    .map((b) => b.content.trim())
+    .filter(Boolean);
+  if (textParts.length > 0) return textParts.join('\n\n');
+  return (fallbackContent || '').trim();
+}
+
 export const SessionStream: React.FC<SessionStreamProps> = ({
   messages,
   inspectedSubAgent,
@@ -522,31 +581,44 @@ export const SessionStream: React.FC<SessionStreamProps> = ({
   onResolveModelSwitch,
   onChangeSubAgentConfig,
   compactMode = false,
-  showTimestamps = true,
+  codeModeTimeline = true,
 }) => {
   const [editingSubAgentCfg, setEditingSubAgentCfg] = useState(false);
-  const formatTime = (ts: number) =>
-    new Date(ts).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  const handleCopyMessage = (msgId: string, text: string) => {
+    if (!text) return;
+    copyTextSafely(text);
+    setCopiedMsgId(msgId);
+    setTimeout(() => {
+      setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+    }, 2000);
+  };
 
   if (inspectedSubAgent) {
     const subKey = `${inspectedSubAgent.providerId}::${inspectedSubAgent.modelId}`;
+    const subProcessBlocks = inspectedSubAgent.blocks.filter(isProcessBlock);
+    const subContentBlocks = inspectedSubAgent.blocks.filter((b) => !isProcessBlock(b));
+    const subCopyText = extractResponseCopyText(subContentBlocks, inspectedSubAgent.summaryText);
+    const subFooterLabel = buildModelFooterLabel({
+      modelName: inspectedSubAgent.modelName,
+      reasoningEffort: inspectedSubAgent.reasoningEffort,
+      resolvedEffort: inspectedSubAgent.resolvedEffort,
+      autoEffortReason: inspectedSubAgent.autoRouterReason,
+    });
+
     return (
-      <div className="w-full max-w-[840px] mx-auto px-4 py-6 space-y-4">
+      <div className="w-full max-w-[780px] mx-auto px-4 py-6 space-y-4">
         <div
-          className="rounded-xl border px-3.5 py-2.5 text-xs text-zinc-300 space-y-2"
-          style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
+          className="rounded-2xl border px-3.5 py-2.5 text-xs text-zinc-300 space-y-2"
+          style={{ borderColor: '#27272A', backgroundColor: '#111113' }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Bot className="h-4 w-4 text-violet-400 shrink-0" />
               <span className="font-semibold text-zinc-100">{inspectedSubAgent.agentName}</span>
-              {inspectedSubAgent.permissionBadge && (
-                <span className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-zinc-300 shrink-0">
-                  {inspectedSubAgent.permissionBadge}
-                </span>
-              )}
               <span className="text-zinc-500">·</span>
-              <span className="truncate">{inspectedSubAgent.taskTitle}</span>
+              <span className="truncate text-zinc-400">{inspectedSubAgent.taskTitle}</span>
             </div>
             <button
               type="button"
@@ -556,7 +628,7 @@ export const SessionStream: React.FC<SessionStreamProps> = ({
             >
               <span>{inspectedSubAgent.modelName}</span>
               <span className="text-violet-300">
-                🧠 {formatEffortBadge(inspectedSubAgent.reasoningEffort || 'Auto', inspectedSubAgent.resolvedEffort)}
+                {formatEffortBadge(inspectedSubAgent.reasoningEffort || 'Auto', inspectedSubAgent.resolvedEffort)}
               </span>
             </button>
           </div>
@@ -599,7 +671,7 @@ export const SessionStream: React.FC<SessionStreamProps> = ({
               >
                 {(['Auto', 'None', 'Low', 'Medium', 'High'] as ReasoningEffort[]).map((ef) => (
                   <option key={ef} value={ef} className="bg-zinc-900">
-                    {ef === 'Auto' ? '⚡ Otomatik' : ef}
+                    {ef === 'Auto' ? 'Otomatik' : ef}
                   </option>
                 ))}
               </select>
@@ -608,32 +680,74 @@ export const SessionStream: React.FC<SessionStreamProps> = ({
         </div>
 
         <div className="space-y-3">
-          {inspectedSubAgent.blocks.map((blk) => (
-            <TimelineBlockRenderer
-              key={blk.id}
-              block={blk}
+          {subProcessBlocks.length > 0 && (
+            <ProcessSummaryPill
+              processBlocks={subProcessBlocks}
+              isStreaming={inspectedSubAgent.status === 'running'}
+              durationSec={inspectedSubAgent.durationSec}
               onInspectSubAgent={onInspectSubAgent}
-              onOpenProvidersSettings={onOpenProvidersSettings}
-              models={models}
-              onResolveModelSwitch={onResolveModelSwitch}
+              codeModeTimeline={codeModeTimeline}
             />
-          ))}
+          )}
+          {subContentBlocks.map((blk) => {
+            if (blk.type === 'text') return <SimpleMarkdown key={blk.id} content={blk.content} />;
+            if (blk.type === 'notice') {
+              return <NoticeCard key={blk.id} block={blk} onOpenProvidersSettings={onOpenProvidersSettings} />;
+            }
+            if (blk.type === 'model_switch_request') {
+              return (
+                <ModelSwitchApprovalCard
+                  key={blk.id}
+                  block={blk}
+                  models={models}
+                  onResolve={onResolveModelSwitch}
+                />
+              );
+            }
+            return null;
+          })}
+
+          {inspectedSubAgent.status !== 'running' && (
+            <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[12px]" style={{ color: '#71717A' }}>
+              <span className="truncate font-mono">{subFooterLabel}</span>
+              {subCopyText && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyMessage(inspectedSubAgent.id, subCopyText)}
+                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors hover:bg-white/[0.06] shrink-0 whitespace-nowrap"
+                  style={{ color: copiedMsgId === inspectedSubAgent.id ? '#34D399' : '#A1A1AA' }}
+                >
+                  {copiedMsgId === inspectedSubAgent.id ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Kopyalandı</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Kopyala</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
   }
 
   return (
-    <div className={`w-full max-w-[840px] mx-auto px-4 ${compactMode ? 'py-3 space-y-3' : 'py-6 space-y-6'}`}>
+    <div className={`w-full max-w-[780px] mx-auto px-4 ${compactMode ? 'py-4 space-y-4' : 'py-6 space-y-6'}`}>
       {messages.map((msg) => {
         if (msg.role === 'user') {
           return (
-            <div key={msg.id} className="flex flex-col items-end gap-1">
+            <div key={msg.id} className="flex justify-end">
               <div
-                className="max-w-[85%] rounded-xl border px-4 py-2.5 text-[14px] leading-relaxed text-zinc-100"
+                className="max-w-[82%] px-4 py-2.5 text-[15px] leading-[1.55] text-zinc-100"
                 style={{
-                  backgroundColor: 'var(--oc-bg-elevated)',
-                  borderColor: 'var(--oc-border-strong)',
+                  backgroundColor: 'var(--oc-user-bubble)',
+                  borderRadius: '18px 18px 4px 18px',
                 }}
               >
                 {msg.attachments && msg.attachments.length > 0 && (
@@ -641,85 +755,103 @@ export const SessionStream: React.FC<SessionStreamProps> = ({
                     {msg.attachments.map((att) => (
                       <span
                         key={att.id}
-                        className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[11px] text-zinc-300"
+                        className="rounded-md bg-black/25 px-2 py-0.5 font-mono text-[11px] text-zinc-300"
                       >
                         @{att.name}
                       </span>
                     ))}
                   </div>
                 )}
-                <div className="whitespace-pre-wrap">{msg.content}</div>
+                <div className="whitespace-pre-wrap break-words">{msg.content}</div>
               </div>
-              {showTimestamps && (
-                <span className="px-1 font-mono text-[10.5px] text-zinc-500">{formatTime(msg.createdAt)}</span>
-              )}
             </div>
           );
         }
 
         const blocks = msg.blocks ?? [];
+        const processBlocks = blocks.filter(isProcessBlock);
+        const contentBlocks = blocks.filter((b) => !isProcessBlock(b));
+        const copyableText = extractResponseCopyText(contentBlocks, msg.content);
+        const hasNoticeOnly =
+          contentBlocks.length > 0 &&
+          contentBlocks.every((b) => b.type === 'notice') &&
+          !msg.content?.trim();
+        const showFooter = !msg.isStreaming && !hasNoticeOnly && (Boolean(copyableText) || Boolean(msg.modelName));
+        const footerLabel = buildModelFooterLabel({
+          modelName: msg.modelName,
+          reasoningEffort: msg.reasoningEffort,
+          resolvedEffort: msg.resolvedEffort,
+          autoEffortReason: msg.autoEffortReason,
+        });
+
         return (
-          <div key={msg.id} className="space-y-2.5 animate-fadeIn">
-            {/* Clear model badge so user knows with 100% certainty which model generated the response */}
-            {(msg.modelName || msg.providerName) && (
-              <div className="flex items-center gap-2 pb-0.5">
-                <div
-                  className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11.5px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--oc-bg-elevated)',
-                    borderColor: 'var(--oc-border-strong)',
-                  }}
-                >
-                  <Sparkles className="h-3 w-3 text-violet-400 shrink-0" />
-                  <span className="text-zinc-200">{msg.modelName || 'Model'}</span>
-                  {msg.providerName && (
-                    <span className="text-zinc-500 font-normal">({msg.providerName})</span>
-                  )}
-                  {msg.reasoningEffort && (
-                    <span className="rounded bg-violet-500/15 px-1.5 py-0.2 text-[10px] text-violet-300 font-mono">
-                      🧠 Efor: {formatEffortBadge(msg.reasoningEffort, msg.resolvedEffort)}
-                    </span>
-                  )}
-                </div>
+          <div key={msg.id} className="space-y-3 animate-fadeIn">
+            {msg.isStreaming && processBlocks.length === 0 && contentBlocks.length === 0 && (
+              <div className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] text-zinc-300" style={{ borderColor: '#26262A', backgroundColor: '#141417' }}>
+                <Loader2 className="h-3 w-3 animate-spin text-violet-400" />
+                <span>{msg.statusLabel || 'Düşünülüyor...'}</span>
               </div>
             )}
 
-            {msg.isStreaming && blocks.length === 0 && (
-              <div className="flex items-center gap-2 text-[13px] text-zinc-400">
-                <span className="h-2 w-2 rounded-full bg-zinc-300 animate-pulse-dot" />
-                <span>{msg.statusLabel || 'Çalışıyor...'}</span>
-              </div>
-            )}
-
-            {blocks.map((blk) => (
-              <TimelineBlockRenderer
-                key={blk.id}
-                block={blk}
+            {processBlocks.length > 0 && (
+              <ProcessSummaryPill
+                processBlocks={processBlocks}
+                isStreaming={msg.isStreaming}
+                durationSec={msg.durationSec}
+                statusLabel={msg.statusLabel}
                 onInspectSubAgent={onInspectSubAgent}
-                onOpenProvidersSettings={onOpenProvidersSettings}
-                models={models}
-                onResolveModelSwitch={onResolveModelSwitch}
+                codeModeTimeline={codeModeTimeline}
               />
-            ))}
+            )}
 
-            {!msg.isStreaming && msg.content && blocks.length === 0 && (
+            {contentBlocks.map((blk) => {
+              if (blk.type === 'text') return <SimpleMarkdown key={blk.id} content={blk.content} />;
+              if (blk.type === 'notice') {
+                return <NoticeCard key={blk.id} block={blk} onOpenProvidersSettings={onOpenProvidersSettings} />;
+              }
+              if (blk.type === 'model_switch_request') {
+                return (
+                  <ModelSwitchApprovalCard
+                    key={blk.id}
+                    block={blk}
+                    models={models}
+                    onResolve={onResolveModelSwitch}
+                  />
+                );
+              }
+              return null;
+            })}
+
+            {!msg.isStreaming && msg.content && contentBlocks.length === 0 && (
               <SimpleMarkdown content={msg.content} />
             )}
 
-            {msg.isStreaming && blocks.length > 0 && (
-              <div className="pt-1 flex items-center gap-2 text-[12px] text-zinc-500">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                <span>{msg.statusLabel || 'Çalışıyor'}</span>
-              </div>
-            )}
-
-            {!msg.isStreaming && (msg.modelName || showTimestamps) && (
-              <div className="pt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-zinc-500">
-                {msg.providerName && <span>{msg.providerName}</span>}
-                {msg.providerName && msg.modelName && <span aria-hidden="true">·</span>}
-                {msg.modelName && <span>{msg.modelName}</span>}
-                {showTimestamps && msg.modelName && <span aria-hidden="true">·</span>}
-                {showTimestamps && <span>{formatTime(msg.createdAt)}</span>}
+            {showFooter && (
+              <div
+                className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[12px]"
+                style={{ color: '#71717A' }}
+              >
+                <span className="truncate font-mono">{footerLabel}</span>
+                {copyableText && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopyMessage(msg.id, copyableText)}
+                    className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors hover:bg-white/[0.06] shrink-0 whitespace-nowrap"
+                    style={{ color: copiedMsgId === msg.id ? '#34D399' : '#A1A1AA' }}
+                  >
+                    {copiedMsgId === msg.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Kopyalandı</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Kopyala</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             )}
           </div>

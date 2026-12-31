@@ -1,6 +1,8 @@
 package com.opencode.mobile
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -16,6 +18,7 @@ import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.documentfile.provider.DocumentFile
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
@@ -37,6 +40,10 @@ class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy {
         getSharedPreferences("opencode_saf_prefs", Context.MODE_PRIVATE)
+    }
+
+    private val appPrefs by lazy {
+        getSharedPreferences("opencode_app_prefs", Context.MODE_PRIVATE)
     }
 
     private val ignoredDirs = setOf(
@@ -61,10 +68,22 @@ class MainActivity : AppCompatActivity() {
             return@registerForActivityResult
         }
         try {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            contentResolver.takePersistableUriPermission(uri, flags)
+            try {
+                val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                contentResolver.takePersistableUriPermission(uri, rwFlags)
+            } catch (_: Exception) {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                    // continue even if device provider restricts persistable write/read flag
+                }
+            }
             val doc = DocumentFile.fromTreeUri(this, uri)
             val folderName = doc?.name ?: uri.lastPathSegment ?: "Android Klasörü"
+            val persistedWrite = contentResolver.persistedUriPermissions.any {
+                it.uri == uri && it.isWritePermission
+            }
+            val readOnly = !(persistedWrite || (doc?.canWrite() == true))
             prefs.edit()
                 .putString("tree_uri", uri.toString())
                 .putString("folder_name", folderName)
@@ -73,6 +92,7 @@ class MainActivity : AppCompatActivity() {
             val payload = JSONObject()
                 .put("uri", uri.toString())
                 .put("name", folderName)
+                .put("readOnly", readOnly)
                 .toString()
             deliverPickedFolder(payload)
         } catch (_: Exception) {
@@ -99,6 +119,7 @@ class MainActivity : AppCompatActivity() {
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
         webView = WebView(this).apply {
@@ -118,7 +139,17 @@ class MainActivity : AppCompatActivity() {
                     view: WebView,
                     request: WebResourceRequest
                 ): WebResourceResponse? {
-                    return assetLoader.shouldInterceptRequest(request.url)
+                    val response = assetLoader.shouldInterceptRequest(request.url) ?: return null
+                    val path = (request.url.path ?: "").lowercase()
+                    when {
+                        path.endsWith(".js") || path.endsWith(".mjs") -> response.mimeType = "application/javascript"
+                        path.endsWith(".css") -> response.mimeType = "text/css"
+                        path.endsWith(".html") || path.endsWith(".htm") -> response.mimeType = "text/html"
+                        path.endsWith(".json") -> response.mimeType = "application/json"
+                        path.endsWith(".svg") -> response.mimeType = "image/svg+xml"
+                        path.endsWith(".wasm") -> response.mimeType = "application/wasm"
+                    }
+                    return response
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -140,6 +171,7 @@ class MainActivity : AppCompatActivity() {
             addJavascriptInterface(AndroidUSBBridge(), "AndroidUSB")
             addJavascriptInterface(AndroidLinuxBridge(), "AndroidLinux")
             addJavascriptInterface(AndroidWebBridge(), "AndroidWeb")
+            addJavascriptInterface(AndroidPrefsBridge(), "AndroidPrefs")
             loadUrl("https://appassets.androidplatform.net/assets/index.html")
         }
 
@@ -230,13 +262,17 @@ class MainActivity : AppCompatActivity() {
             val name = prefs.getString("folder_name", "Android Klasörü") ?: "Android Klasörü"
             return try {
                 val uri = Uri.parse(uriStr)
-                val persisted = contentResolver.persistedUriPermissions.any {
-                    it.uri == uri && it.isReadPermission && it.isWritePermission
+                val persistedPerm = contentResolver.persistedUriPermissions.firstOrNull {
+                    it.uri == uri
                 }
-                if (!persisted) return null
+                val doc = DocumentFile.fromTreeUri(this@MainActivity, uri)
+                val canRead = (persistedPerm?.isReadPermission == true) || (doc?.canRead() == true)
+                if (!canRead) return null
+                val canWrite = (persistedPerm?.isWritePermission == true) || (doc?.canWrite() == true)
                 JSONObject()
                     .put("uri", uriStr)
                     .put("name", name)
+                    .put("readOnly", !canWrite)
                     .toString()
             } catch (_: Exception) {
                 null
@@ -523,6 +559,365 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 out.put("ok", false).put("error", e.message ?: "Web sayfası alınamadı.").toString()
             }
+        }
+
+        private fun httpGetWithHeaders(urlStr: String, acceptHeader: String, timeoutMs: Int = 12000): Pair<Int, String> {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "OpenCodeMobileAgent/1.0")
+                setRequestProperty("Accept", acceptHeader)
+            }
+            return try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+                code to text
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        @JavascriptInterface
+        fun downloadFromGitHub(urlStr: String, branchOverride: String, maxFiles: Int): String {
+            val out = JSONObject()
+            val files = JSONArray()
+            val limit = maxFiles.coerceIn(1, 40)
+            val cleanInput = urlStr.trim()
+            if (cleanInput.isEmpty()) {
+                return out.put("ok", false).put("files", files).put("error", "GitHub adresi gereklidir.").toString()
+            }
+
+            return try {
+                // Case 1: direct raw.githubusercontent.com URL
+                if (cleanInput.startsWith("https://raw.githubusercontent.com/", ignoreCase = true) ||
+                    cleanInput.startsWith("http://raw.githubusercontent.com/", ignoreCase = true)
+                ) {
+                    val u = URL(cleanInput)
+                    val (code, body) = httpGetWithHeaders(u.toString(), "text/plain,*/*")
+                    if (code !in 200..299) {
+                        return out.put("ok", false).put("files", files).put("error", "Dosya indirilemedi (HTTP $code).").toString()
+                    }
+                    val segs = u.path.split('/').filter { it.isNotEmpty() }
+                    val fileName = if (segs.size > 3) segs.drop(3).joinToString("/") else "downloaded_file.txt"
+                    val capped = if (body.length > 260000) body.substring(0, 260000) else body
+                    files.put(JSONObject().put("path", fileName).put("content", capped))
+                    return out.put("ok", true)
+                        .put("repo", segs.take(2).joinToString("/"))
+                        .put("branch", segs.getOrNull(2) ?: "")
+                        .put("files", files)
+                        .put("skippedCount", 0)
+                        .toString()
+                }
+
+                val normalized = if (Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").matches(cleanInput)) {
+                    "https://github.com/$cleanInput"
+                } else {
+                    cleanInput
+                }
+                val parsed = URL(normalized)
+                val host = parsed.host.lowercase()
+                if (host != "github.com" && host != "www.github.com") {
+                    return out.put("ok", false).put("files", files).put("error", "Sadece github.com veya raw.githubusercontent.com adresleri desteklenir.").toString()
+                }
+
+                val segs = parsed.path.replace(Regex("\\.git$", RegexOption.IGNORE_CASE), "")
+                    .split('/')
+                    .filter { it.isNotEmpty() }
+                if (segs.size < 2) {
+                    return out.put("ok", false).put("files", files).put("error", "Geçerli bir GitHub sahip/repo adresi girin.").toString()
+                }
+
+                val owner = segs[0]
+                val repo = segs[1]
+                val kind = segs.getOrNull(2) ?: ""
+
+                // Case 2: Single blob file
+                if (kind == "blob" && segs.size >= 5) {
+                    val ref = branchOverride.trim().ifEmpty { segs[3] }
+                    val filePath = segs.drop(4).joinToString("/")
+                    val rawTarget = "https://raw.githubusercontent.com/$owner/$repo/${URLEncoder.encode(ref, "UTF-8")}/$filePath"
+                    val (code, body) = httpGetWithHeaders(rawTarget, "text/plain,*/*")
+                    if (code !in 200..299) {
+                        return out.put("ok", false).put("files", files).put("error", "Dosya indirilemedi (HTTP $code).").toString()
+                    }
+                    val capped = if (body.length > 260000) body.substring(0, 260000) else body
+                    files.put(JSONObject().put("path", filePath).put("content", capped))
+                    return out.put("ok", true)
+                        .put("repo", "$owner/$repo")
+                        .put("branch", ref)
+                        .put("files", files)
+                        .put("skippedCount", 0)
+                        .toString()
+                }
+
+                // Case 3: Repo or subdirectory tree
+                var branch = branchOverride.trim().ifEmpty { if (kind == "tree" && segs.size >= 4) segs[3] else "" }
+                val subPrefix = if (kind == "tree" && segs.size > 4) "${segs.drop(4).joinToString("/")}/" else ""
+
+                if (branch.isEmpty()) {
+                    val (metaCode, metaBody) = httpGetWithHeaders(
+                        "https://api.github.com/repos/$owner/$repo",
+                        "application/vnd.github+json"
+                    )
+                    if (metaCode !in 200..299) {
+                        return out.put("ok", false).put("files", files).put("error", "Repo bilgisi alınamadı (HTTP $metaCode).").toString()
+                    }
+                    branch = JSONObject(metaBody).optString("default_branch", "main").ifEmpty { "main" }
+                }
+
+                val (treeCode, treeBody) = httpGetWithHeaders(
+                    "https://api.github.com/repos/$owner/$repo/git/trees/${URLEncoder.encode(branch, "UTF-8")}?recursive=1",
+                    "application/vnd.github+json"
+                )
+                if (treeCode !in 200..299) {
+                    return out.put("ok", false).put("files", files).put("error", "Repo dosya ağacı alınamadı (HTTP $treeCode).").toString()
+                }
+
+                val treeArr = JSONObject(treeBody).optJSONArray("tree") ?: JSONArray()
+                val candidates = mutableListOf<String>()
+                for (i in 0 until treeArr.length()) {
+                    val entry = treeArr.optJSONObject(i) ?: continue
+                    if (entry.optString("type") != "blob") continue
+                    val p = entry.optString("path")
+                    if (p.isEmpty()) continue
+                    if (subPrefix.isNotEmpty() && !p.startsWith(subPrefix)) continue
+                    val parts = p.split('/')
+                    if (parts.any { ignoredDirs.contains(it) }) continue
+                    if (entry.optLong("size", 0L) > 256L * 1024L) continue
+                    val baseName = parts.lastOrNull() ?: continue
+                    if (!isReadableTextFile(baseName)) continue
+                    candidates.add(p)
+                }
+
+                val chosen = candidates.take(limit)
+                val skippedCount = (candidates.size - chosen.size).coerceAtLeast(0)
+                for (p in chosen) {
+                    val rawTarget = "https://raw.githubusercontent.com/$owner/$repo/${URLEncoder.encode(branch, "UTF-8")}/$p"
+                    val (fCode, fBody) = httpGetWithHeaders(rawTarget, "text/plain,*/*", 10000)
+                    if (fCode in 200..299) {
+                        files.put(JSONObject().put("path", p).put("content", fBody))
+                    }
+                }
+
+                out.put("ok", true)
+                    .put("repo", "$owner/$repo")
+                    .put("branch", branch)
+                    .put("files", files)
+                    .put("skippedCount", skippedCount)
+                    .toString()
+            } catch (e: Exception) {
+                out.put("ok", false).put("files", files).put("error", e.message ?: "GitHub indirme hatası.").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun openExternalBrowser(urlStr: String): Boolean {
+            return try {
+                val trimmed = urlStr.trim()
+                val parsed = Uri.parse(trimmed)
+                val scheme = parsed.scheme?.lowercase() ?: ""
+                if (scheme != "https" && scheme != "http") return false
+                runOnUiThread {
+                    try {
+                        val customTabsIntent = CustomTabsIntent.Builder()
+                            .setShowTitle(true)
+                            .build()
+                        customTabsIntent.launchUrl(this@MainActivity, parsed)
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, parsed))
+                        } catch (_: Exception) {
+                            // no browser handler
+                        }
+                    }
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun copyToClipboard(text: String): Boolean {
+            return try {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("OpenCode", text))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun httpPostFormJson(urlStr: String, formBody: String): Pair<Int, String> {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 12000
+                readTimeout = 12000
+                doOutput = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                setRequestProperty("User-Agent", "OpenCodeMobileAgent/1.0")
+            }
+            return try {
+                conn.outputStream.use { os ->
+                    os.write(formBody.toByteArray(StandardCharsets.UTF_8))
+                    os.flush()
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+                code to text
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        @JavascriptInterface
+        fun githubDeviceStart(clientId: String, scope: String): String {
+            val out = JSONObject()
+            val cid = clientId.trim()
+            if (cid.isEmpty()) {
+                return out.put("ok", false).put("missingClientId", true).put("error", "GitHub Client ID gerekli.").toString()
+            }
+            return try {
+                val sc = scope.trim().ifEmpty { "repo read:user user:email" }
+                val body = "client_id=${URLEncoder.encode(cid, "UTF-8")}&scope=${URLEncoder.encode(sc, "UTF-8")}"
+                val (code, raw) = httpPostFormJson("https://github.com/login/device/code", body)
+                val parsed = JSONObject(raw)
+                if (code !in 200..299 || parsed.optString("device_code").isEmpty()) {
+                    return out.put("ok", false)
+                        .put("error", parsed.optString("error_description", parsed.optString("error", "Device code alınamadı.")))
+                        .toString()
+                }
+                out.put("ok", true)
+                    .put("device_code", parsed.optString("device_code"))
+                    .put("user_code", parsed.optString("user_code"))
+                    .put("verification_uri", parsed.optString("verification_uri", "https://github.com/login/device"))
+                    .put("expires_in", parsed.optInt("expires_in", 900))
+                    .put("interval", parsed.optInt("interval", 5))
+                    .toString()
+            } catch (e: Exception) {
+                out.put("ok", false).put("error", e.message ?: "Device Flow başlatılamadı.").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun githubDevicePoll(clientId: String, deviceCode: String): String {
+            val out = JSONObject()
+            val cid = clientId.trim()
+            val dc = deviceCode.trim()
+            if (cid.isEmpty() || dc.isEmpty()) {
+                return out.put("ok", false).put("error", "Client ID ve Device Code gerekli.").toString()
+            }
+            return try {
+                val body = "client_id=${URLEncoder.encode(cid, "UTF-8")}&device_code=${URLEncoder.encode(dc, "UTF-8")}&grant_type=${URLEncoder.encode("urn:ietf:params:oauth:grant-type:device_code", "UTF-8")}"
+                val (code, raw) = httpPostFormJson("https://github.com/login/oauth/access_token", body)
+                val parsed = JSONObject(raw)
+                val err = parsed.optString("error")
+                if (err.isNotEmpty()) {
+                    val status = if (err == "authorization_pending" || err == "slow_down") err else "error"
+                    return out.put("ok", true)
+                        .put("status", status)
+                        .put("error", parsed.optString("error_description", err))
+                        .put("interval", parsed.optInt("interval", 5))
+                        .toString()
+                }
+                val token = parsed.optString("access_token")
+                if (code !in 200..299 || token.isEmpty()) {
+                    return out.put("ok", false).put("status", "error").put("error", "Access token alınamadı.").toString()
+                }
+                out.put("ok", true)
+                    .put("status", "authorized")
+                    .put("access_token", token)
+                    .toString()
+            } catch (e: Exception) {
+                out.put("ok", false).put("error", e.message ?: "Polling hatası.").toString()
+            }
+        }
+
+        @JavascriptInterface
+        fun githubFetchUserRepos(accessToken: String): String {
+            val out = JSONObject()
+            val token = accessToken.trim()
+            if (token.isEmpty()) {
+                return out.put("ok", false).put("error", "Access token gerekli.").toString()
+            }
+            return try {
+                fun authedGet(urlStr: String): Pair<Int, String> {
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 10000
+                        readTimeout = 10000
+                        setRequestProperty("Authorization", "Bearer $token")
+                        setRequestProperty("Accept", "application/vnd.github+json")
+                        setRequestProperty("User-Agent", "OpenCodeMobileAgent/1.0")
+                    }
+                    return try {
+                        val code = conn.responseCode
+                        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                        val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+                        code to text
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+
+                var accountLabel = "GitHub Hesabı"
+                val (uCode, uRaw) = authedGet("https://api.github.com/user")
+                if (uCode in 200..299) {
+                    val login = JSONObject(uRaw).optString("login")
+                    if (login.isNotEmpty()) accountLabel = "@$login"
+                }
+
+                val reposArr = JSONArray()
+                val (rCode, rRaw) = authedGet("https://api.github.com/user/repos?sort=updated&per_page=15")
+                if (rCode in 200..299) {
+                    val rawList = JSONArray(rRaw)
+                    for (i in 0 until minOf(rawList.length(), 15)) {
+                        val item = rawList.optJSONObject(i) ?: continue
+                        val fullName = item.optString("full_name")
+                        if (fullName.isNotEmpty()) {
+                            reposArr.put(
+                                JSONObject()
+                                    .put("full_name", fullName)
+                                    .put("private", item.optBoolean("private", false))
+                                    .put("default_branch", item.optString("default_branch", "main"))
+                            )
+                        }
+                    }
+                }
+
+                out.put("ok", true)
+                    .put("accountLabel", accountLabel)
+                    .put("repos", reposArr)
+                    .toString()
+            } catch (e: Exception) {
+                out.put("ok", false).put("error", e.message ?: "GitHub repoları alınamadı.").toString()
+            }
+        }
+    }
+
+    inner class AndroidPrefsBridge {
+
+        @JavascriptInterface
+        fun getItem(key: String): String? = appPrefs.getString(key, null)
+
+        @JavascriptInterface
+        fun setItem(key: String, value: String) {
+            appPrefs.edit().putString(key, value).apply()
+        }
+
+        @JavascriptInterface
+        fun removeItem(key: String) {
+            appPrefs.edit().remove(key).apply()
+        }
+
+        @JavascriptInterface
+        fun clearAll() {
+            appPrefs.edit().clear().apply()
         }
     }
 }

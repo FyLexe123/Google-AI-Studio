@@ -3,10 +3,12 @@
 
 :root {
   --oc-bg-canvas: #000000;
+  --oc-bg-surface: #09090B;
   --oc-bg-sidebar: #0A0A0A;
   --oc-bg-elevated: #0F0F0F;
   --oc-bg-hover: #141414;
   --oc-bg-input: #0F0F0F;
+  --oc-user-bubble: #1C1C1F;
   --oc-border: #1F1F1F;
   --oc-border-strong: #262626;
   --oc-text-primary: #E5E7EB;
@@ -21,14 +23,17 @@
 }
 
 /* Theme variants switched dynamically via data-theme on html */
+[data-theme="amoled"],
 html[data-theme="amoled"] {
   --oc-bg-canvas: #000000;
-  --oc-bg-sidebar: #070707;
-  --oc-bg-elevated: #0C0C0C;
-  --oc-bg-hover: #141414;
-  --oc-bg-input: #0E0E0E;
-  --oc-border: #1E1E1E;
-  --oc-border-strong: #2A2A2A;
+  --oc-bg-surface: #09090B;
+  --oc-bg-sidebar: #050507;
+  --oc-bg-elevated: #09090B;
+  --oc-bg-hover: #141418;
+  --oc-bg-input: #09090B;
+  --oc-user-bubble: #1C1C1F;
+  --oc-border: #1F1F23;
+  --oc-border-strong: #27272A;
   --oc-text-primary: #E5E7EB;
   --oc-text-secondary: #A1A1AA;
   --oc-text-muted: #71717A;
@@ -37,6 +42,7 @@ html[data-theme="amoled"] {
 
 html[data-theme="opencode"] {
   --oc-bg-canvas: #0B0C0F;
+  --oc-bg-surface: #151820;
   --oc-bg-sidebar: #111318;
   --oc-bg-elevated: #151820;
   --oc-bg-hover: #1C202A;
@@ -51,6 +57,7 @@ html[data-theme="opencode"] {
 
 html[data-theme="catppuccin"] {
   --oc-bg-canvas: #1E1E2E;
+  --oc-bg-surface: #242437;
   --oc-bg-sidebar: #181825;
   --oc-bg-elevated: #242437;
   --oc-bg-hover: #313244;
@@ -65,6 +72,7 @@ html[data-theme="catppuccin"] {
 
 html[data-theme="aura"] {
   --oc-bg-canvas: #15141B;
+  --oc-bg-surface: #1C1B24;
   --oc-bg-sidebar: #111016;
   --oc-bg-elevated: #1C1B24;
   --oc-bg-hover: #252330;
@@ -79,6 +87,7 @@ html[data-theme="aura"] {
 
 html[data-theme="ayu"] {
   --oc-bg-canvas: #0B0E14;
+  --oc-bg-surface: #11151C;
   --oc-bg-sidebar: #0D1017;
   --oc-bg-elevated: #11151C;
   --oc-bg-hover: #1A1F29;
@@ -97,6 +106,7 @@ html[data-color-scheme="light"] {
   --oc-bg-elevated: #F3F4F6;
   --oc-bg-hover: #E5E7EB;
   --oc-bg-input: #FFFFFF;
+  --oc-user-bubble: #F3F4F6;
   --oc-bg-code: #F8FAFC;
   --oc-bg-subtle: rgba(17, 24, 39, 0.03);
   --oc-border: #E5E7EB;
@@ -205,8 +215,20 @@ code, pre, .font-mono {
   50% { opacity: 0; }
 }
 
+button, [role="button"], a {
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+button:active:not(:disabled), [role="button"]:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
 @keyframes fadeIn {
-  from { opacity: 0; transform: translateY(4px); }
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeInUp {
+  from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -240,8 +262,9 @@ code, pre, .font-mono {
   animation: cursor-blink 1s steps(2, start) infinite;
 }
 
-.animate-fadeIn {
-  animation: fadeIn 0.25s ease-out forwards;
+.animate-fadeIn,
+.animate-fade-in-up {
+  animation: fadeInUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .animate-toast {

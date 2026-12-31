@@ -26,6 +26,7 @@ import {
 import {
   AppPreferences,
   ConnectedProviderConfig,
+  InstalledIntegration,
   ModelDefinition,
   ProviderDefinition,
   SettingsTabId,
@@ -33,7 +34,9 @@ import {
 } from '../types/opencode';
 import { KEYBOARD_SHORTCUTS, PROVIDERS_CATALOG, THEME_OPTIONS } from '../data/providersAndModels';
 import { OpenCodeLogo } from './OpenCodeLogo';
+import { PluginsHub } from './PluginsHub';
 import { formatNumberTr, getModelKey, isProviderConnected } from '../utils/agentLogic';
+import { useTransitionModal } from '../utils/useTransitionModal';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -55,6 +58,10 @@ interface SettingsModalProps {
   onUpdateWorkspace: (name: string, path: string) => void;
   onResetVirtualFiles: () => void;
   onResetAllData: () => void;
+  integrations?: InstalledIntegration[];
+  onChangeIntegrations?: (next: InstalledIntegration[]) => void;
+  projectMemoryMarkdown?: string;
+  onChangeProjectMemory?: (next: string) => void;
 }
 
 const SwitchToggle: React.FC<{
@@ -100,6 +107,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateWorkspace,
   onResetVirtualFiles,
   onResetAllData,
+  integrations = [],
+  onChangeIntegrations,
+  projectMemoryMarkdown = '',
+  onChangeProjectMemory,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [navSearch, setNavSearch] = useState('');
@@ -369,14 +380,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  const { mounted, active } = useTransitionModal(isOpen, 220);
+
+  if (!mounted) return null;
 
   return (
     <div
       role="dialog"
       aria-label="Ayarlar"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex flex-col md:flex-row"
+      className={`fixed inset-0 z-50 flex flex-col md:flex-row overflow-hidden transition-all duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] transform ${
+        active ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-[0.98] translate-y-2 pointer-events-none'
+      }`}
       style={{ backgroundColor: 'var(--oc-bg-canvas)', color: 'var(--oc-text-primary)' }}
     >
       {/* Left Settings Sidebar (Desktop) & Top Horizontal Tabs (Mobile) */}
@@ -421,13 +436,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Mobile horizontal scrollable tab strip */}
-        <nav className="flex md:hidden items-center gap-1 overflow-x-auto px-3 pb-2.5" aria-label="Ayar sekmeleri">
+        <nav className="flex md:hidden items-center gap-1.5 overflow-x-auto whitespace-nowrap px-3 pb-2.5" aria-label="Ayar sekmeleri">
           {navItems.map((item) => (
             <button
               key={`mob-${item.id}`}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs whitespace-nowrap shrink-0 transition-colors ${
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs whitespace-nowrap shrink-0 transition-colors ${
                 activeTab === item.id
                   ? 'bg-white/[0.1] font-medium text-zinc-100'
                   : 'text-zinc-400 hover:bg-white/[0.04]'
@@ -487,8 +502,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </aside>
 
       {/* Right Settings Content Pane */}
-      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 md:px-14">
-        <div className="mx-auto max-w-[760px] space-y-8">
+      <main className="flex-1 w-full min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
+        <div className="w-full min-w-0 max-w-full space-y-6 sm:space-y-8">
           {/* PREFERENCES TAB */}
           {activeTab === 'preferences' && (
             <div className="space-y-6">
@@ -505,18 +520,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="divide-y rounded-xl border"
                 style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
               >
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">
                       {isEn ? 'Model Router & Orchestrator: Model Switch Mode' : 'Model Router & Orkestratör: Model Değişim Modu'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Ask before upgrading a sub-agent model or switch automatically'
                         : 'Orkestratör alt ajan modelini değiştirmek istediğinde onay iste veya otomatik geç'}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 rounded-lg border p-0.5 shrink-0" style={{ borderColor: 'var(--oc-border)' }}>
+                  <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto items-center gap-1 rounded-lg border p-0.5 shrink-0" style={{ borderColor: 'var(--oc-border)' }}>
                     {([
                       { id: 'ask' as const, label: isEn ? 'Ask First' : 'Kullanıcı Onayıyla' },
                       { id: 'auto' as const, label: isEn ? 'Auto' : 'Otomatik (Serbest)' },
@@ -525,7 +540,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         key={opt.id}
                         type="button"
                         onClick={() => onUpdatePreferences({ modelSwitchMode: opt.id })}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        className={`rounded-md px-2.5 py-1.5 sm:py-1 text-center text-xs font-medium transition-colors whitespace-nowrap truncate ${
                           (preferences.modelSwitchMode ?? 'ask') === opt.id
                             ? 'bg-violet-500/25 text-violet-200'
                             : 'text-zinc-400 hover:text-zinc-200'
@@ -537,16 +552,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'Layout' : 'Düzen'}</div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Display sessions in the sidebar or as top tabs'
                         : 'Oturumların kenar çubuğunda veya sekme listesinde gösterimi'}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 rounded-lg border p-0.5" style={{ borderColor: 'var(--oc-border)' }}>
+                  <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto items-center gap-1 rounded-lg border p-0.5 shrink-0" style={{ borderColor: 'var(--oc-border)' }}>
                     {(['tabs', 'sidebar'] as const).map((layout) => (
                       <button
                         key={layout}
@@ -563,7 +578,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 : 'Kenar çubuğu düzeni etkinleştirildi.'
                           );
                         }}
-                        className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                        className={`rounded-md px-3 py-1.5 sm:py-1 text-center text-xs font-medium transition-colors whitespace-nowrap ${
                           preferences.layoutStyle === layout
                             ? 'bg-white/[0.1] text-zinc-100'
                             : 'text-zinc-400 hover:text-zinc-200'
@@ -575,10 +590,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'Language' : 'Dil'}</div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn ? 'Select OpenCode interface language' : 'OpenCode arayüz dilini seçin'}
                     </div>
                   </div>
@@ -590,7 +605,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       showToast(nextLang === 'en' ? 'Language changed to English.' : 'Dil Türkçe olarak ayarlandı.');
                     }}
                     aria-label="Arayüz dili"
-                    className="max-w-full rounded-lg border bg-black/40 px-3 py-1.5 text-xs text-zinc-200 outline-none"
+                    className="w-full sm:w-auto min-w-0 rounded-lg border bg-black/40 px-3 py-2 sm:py-1.5 text-xs text-zinc-200 outline-none shrink-0"
                     style={{ borderColor: 'var(--oc-border-strong)' }}
                   >
                     <option value="tr">Türkçe</option>
@@ -598,12 +613,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </div>
 
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">
                       {isEn ? 'Follow-up message behavior' : 'Takip ileti davranışı'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Redirect or queue messages sent while streaming'
                         : 'Yanıt sırasında gönderilen iletilerin yönlendirme veya kuyruk davranışı'}
@@ -621,7 +636,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       );
                     }}
                     aria-label="Takip ileti davranışı"
-                    className="max-w-full rounded-lg border bg-black/40 px-3 py-1.5 text-xs text-zinc-200 outline-none"
+                    className="w-full sm:w-auto min-w-0 rounded-lg border bg-black/40 px-3 py-2 sm:py-1.5 text-xs text-zinc-200 outline-none shrink-0"
                     style={{ borderColor: 'var(--oc-border-strong)' }}
                   >
                     <option value="redirect">{isEn ? 'Redirect' : 'Yönlendir'}</option>
@@ -629,12 +644,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">
                       {isEn ? 'Auto-accept traces' : 'İzleri otomatik kabul et'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Automatically approve permission prompts without asking'
                         : 'İzin isteklerini sormadan otomatik onayla'}
@@ -654,12 +669,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">
                       {isEn ? 'Continue running in background' : 'Arka planda çalışmaya devam et'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Keep active agent stream running when switching sessions'
                         : 'Başka oturuma geçildiğinde aktif ajan akışını sürdür'}
@@ -679,12 +694,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">
                       {isEn ? 'Keep side panel open across sessions' : 'Yan paneli oturumlar arasında açık tut'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Preserve the files and terminal drawer when changing sessions'
                         : 'Oturum değiştirildiğinde dosya ve terminal panelinin açık kalmasını koru'}
@@ -704,12 +719,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">
                       {isEn ? 'Show timestamps' : 'Zaman damgalarını göster'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Display message timestamps inside session conversations'
                         : 'Sohbet akışında mesaj saatlerini göster'}
@@ -729,12 +744,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">
                       {isEn ? 'Spell check' : 'Yazım denetimi'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Enable spell check in the prompt input'
                         : 'Komut giriş alanında yazım denetimini etkinleştir'}
@@ -754,12 +769,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">
                       {isEn ? 'Compact mode' : 'Kompakt mod'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Tighten spacing in the session timeline'
                         : 'Zaman çizelgesinde araç ayrıntılarını daraltarak göster'}
@@ -779,12 +794,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-rose-400">
                       {isEn ? 'Reset all data' : 'Tüm verileri sıfırla'}
                     </div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn
                         ? 'Clears sessions, workspace files, API keys, and settings'
                         : 'Geçmiş oturumları, dosyaları, API anahtarlarını ve ayarları sıfırlar'}
@@ -793,7 +808,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={onResetAllData}
-                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition-colors"
+                    className="w-full sm:w-auto shrink-0 whitespace-nowrap rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 sm:py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition-colors"
                   >
                     {isEn ? 'Reset Everything' : 'Her Şeyi Sıfırla'}
                   </button>
@@ -816,10 +831,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="divide-y rounded-xl border"
                 style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
               >
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'Color scheme' : 'Renk şeması'}</div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn ? 'Choose dark, light or system mode' : 'OpenCode’un koyu veya açık modunu seçin'}
                     </div>
                   </div>
@@ -835,7 +850,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       );
                     }}
                     aria-label="Renk şeması"
-                    className="max-w-full rounded-lg border bg-black/40 px-3 py-1.5 text-xs text-zinc-200 outline-none"
+                    className="w-full sm:w-auto min-w-0 rounded-lg border bg-black/40 px-3 py-2 sm:py-1.5 text-xs text-zinc-200 outline-none shrink-0"
                     style={{ borderColor: 'var(--oc-border-strong)' }}
                   >
                     <option value="dark">{isEn ? 'Dark' : 'Koyu'}</option>
@@ -845,14 +860,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {/* Theme Selector Dropdown (AMOLED, OpenCode, Catppuccin, Aura, Ayu) */}
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'Theme' : 'Tema'}</div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn ? 'Customize the OpenCode workspace palette' : 'OpenCode arayüz temasını özelleştirin'}
                     </div>
                   </div>
-                  <div className="relative">
+                  <div className="relative w-full sm:w-auto shrink-0">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -862,25 +877,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       }}
                       aria-expanded={themeMenuOpen}
                       aria-label="Tema seç"
-                      className="flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs text-zinc-100 hover:bg-white/[0.04]"
+                      className="flex w-full sm:w-auto items-center justify-between sm:justify-start gap-2 rounded-lg border px-3 py-2 sm:py-1.5 text-xs text-zinc-100 hover:bg-white/[0.04]"
                       style={{ borderColor: 'var(--oc-border-strong)', backgroundColor: 'var(--oc-bg-input)' }}
                     >
-                      <span
-                        className="h-2.5 w-2.5 rounded-sm border border-white/20"
-                        style={{
-                          backgroundColor:
-                            THEME_OPTIONS.find((t) => t.id === preferences.theme)?.previewBg ?? '#000',
-                        }}
-                      />
-                      <span>{THEME_OPTIONS.find((t) => t.id === preferences.theme)?.name}</span>
-                      <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="h-2.5 w-2.5 rounded-sm border border-white/20 shrink-0"
+                          style={{
+                            backgroundColor:
+                              THEME_OPTIONS.find((t) => t.id === preferences.theme)?.previewBg ?? '#000',
+                          }}
+                        />
+                        <span className="truncate">{THEME_OPTIONS.find((t) => t.id === preferences.theme)?.name}</span>
+                      </span>
+                      <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
                     </button>
 
                     {themeMenuOpen && (
                       <>
                         <div className="fixed inset-0 z-20" onClick={() => setThemeMenuOpen(false)} aria-hidden="true" />
                         <div
-                          className={`absolute right-0 z-30 w-56 max-w-[calc(100vw-24px)] max-h-[min(280px,45dvh)] overflow-y-auto rounded-xl border p-1.5 shadow-2xl ${
+                          className={`absolute left-0 sm:left-auto sm:right-0 z-30 w-full sm:w-56 max-w-[calc(100vw-24px)] max-h-[min(280px,45dvh)] overflow-y-auto rounded-xl border p-1.5 shadow-2xl ${
                             themeOpenUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
                           }`}
                           style={{
@@ -927,10 +944,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'UI font' : 'Arayüz yazı tipi'}</div>
-                    <div className="text-xs text-zinc-500">{isEn ? 'Primary interface font family' : 'Genel arayüz yazı tipi ailesi'}</div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">{isEn ? 'Primary interface font family' : 'Genel arayüz yazı tipi ailesi'}</div>
                   </div>
                   <select
                     value={preferences.uiFont}
@@ -939,7 +956,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onUpdatePreferences({ uiFont: val });
                       showToast(isEn ? `UI font: ${val}` : `Arayüz yazı tipi: ${val}`);
                     }}
-                    className="max-w-full rounded-lg border bg-black/40 px-3 py-1.5 text-xs text-zinc-200 outline-none"
+                    className="w-full sm:w-auto min-w-0 rounded-lg border bg-black/40 px-3 py-2 sm:py-1.5 text-xs text-zinc-200 outline-none shrink-0"
                     style={{ borderColor: 'var(--oc-border-strong)' }}
                   >
                     <option value="Inter">Inter</option>
@@ -948,10 +965,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </div>
 
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'Code font' : 'Kod yazı tipi'}</div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn ? 'Font used for code blocks and paths' : 'Kod bloklarında ve dosya yollarında kullanılan font'}
                     </div>
                   </div>
@@ -962,7 +979,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onUpdatePreferences({ codeFont: val });
                       showToast(isEn ? `Code font: ${val}` : `Kod yazı tipi: ${val}`);
                     }}
-                    className="max-w-full rounded-lg border bg-black/40 px-3 py-1.5 text-xs text-zinc-200 outline-none font-mono"
+                    className="w-full sm:w-auto min-w-0 rounded-lg border bg-black/40 px-3 py-2 sm:py-1.5 text-xs text-zinc-200 outline-none font-mono shrink-0"
                     style={{ borderColor: 'var(--oc-border-strong)' }}
                   >
                     <option value="JetBrains Mono">JetBrains Mono</option>
@@ -971,10 +988,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'Reduce motion' : 'Hareketi azalt'}</div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       {isEn ? 'Simplify transitions across the interface' : 'Arayüzdeki geçiş animasyonlarını sadeleştirir'}
                     </div>
                   </div>
@@ -1038,10 +1055,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       : 'Yanıt özetlerini bildirim başlıklarında göster',
                   },
                 ].map((item) => (
-                  <div key={item.key} className="flex items-center justify-between gap-4 p-4">
-                    <div>
+                  <div key={item.key} className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                    <div className="min-w-0 flex-1">
                       <div className="text-[13.5px] font-medium text-zinc-100">{item.title}</div>
-                      <div className="text-xs text-zinc-500">{item.desc}</div>
+                      <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">{item.desc}</div>
                     </div>
                     <SwitchToggle
                       checked={preferences[item.key]}
@@ -1089,12 +1106,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {KEYBOARD_SHORTCUTS.filter((s) =>
                   s.label.toLowerCase().includes(shortcutSearch.trim().toLowerCase())
                 ).map((s) => (
-                  <div key={s.label} className="flex items-center justify-between px-4 py-3 text-[13px]">
-                    <div>
+                  <div key={s.label} className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]">
+                    <div className="min-w-0 flex-1">
                       <span className="text-zinc-200">{s.label}</span>
-                      <span className="ml-2 text-[11px] text-zinc-500">· {s.category}</span>
+                      <span className="ml-1.5 text-[11px] text-zinc-500 whitespace-nowrap">· {s.category}</span>
                     </div>
-                    <kbd className="rounded border border-zinc-700 bg-black/50 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                    <kbd className="shrink-0 whitespace-nowrap rounded border border-zinc-700 bg-black/50 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
                       {s.keys}
                     </kbd>
                   </div>
@@ -1129,17 +1146,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
                   >
                     {connectedList.map(({ cfg, def }) => (
-                      <div key={cfg.providerId} className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 p-4">
-                        <div className="flex items-center gap-3 min-w-0">
+                      <div key={cfg.providerId} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 p-4">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
                           <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <div className="text-[13.5px] font-medium text-zinc-100 truncate">{def?.name}</div>
-                            <div className="font-mono text-[11px] text-zinc-500">
+                            <div className="font-mono text-[11px] text-zinc-500 truncate">
                               API anahtarı: ••••{cfg.apiKey.slice(-4)}
                             </div>
                           </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                           {onSyncProviderModels && (
                             <button
                               type="button"
@@ -1156,7 +1173,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   setSyncingProviderId(null);
                                 }
                               }}
-                              className="rounded-lg border px-2.5 py-1 text-xs text-violet-300 hover:bg-violet-500/10 disabled:opacity-50"
+                              className="rounded-lg border px-2.5 py-1.5 sm:py-1 text-xs text-violet-300 hover:bg-violet-500/10 disabled:opacity-50 whitespace-nowrap"
                               style={{ borderColor: 'var(--oc-border-strong)' }}
                             >
                               {syncingProviderId === cfg.providerId ? 'Çekiliyor...' : 'Modelleri Çek'}
@@ -1165,7 +1182,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <button
                             type="button"
                             onClick={() => def && openConnectDialog(def)}
-                            className="rounded-lg border px-2.5 py-1 text-xs text-zinc-300 hover:bg-white/[0.06]"
+                            className="rounded-lg border px-2.5 py-1.5 sm:py-1 text-xs text-zinc-300 hover:bg-white/[0.06] whitespace-nowrap"
                             style={{ borderColor: 'var(--oc-border-strong)' }}
                           >
                             Düzenle
@@ -1176,7 +1193,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               onDisconnectProvider(cfg.providerId);
                               showToast(`${def?.name ?? 'Sağlayıcı'} bağlantısı kesildi.`);
                             }}
-                            className="rounded-lg border px-2.5 py-1 text-xs text-rose-400 hover:bg-rose-500/10"
+                            className="rounded-lg border px-2.5 py-1.5 sm:py-1 text-xs text-rose-400 hover:bg-rose-500/10 whitespace-nowrap"
                             style={{ borderColor: 'var(--oc-border-strong)' }}
                           >
                             Bağlantıyı kes
@@ -1193,14 +1210,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Popular Providers */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-medium text-zinc-400">
                     {isEn ? 'Popular providers' : 'Popüler sağlayıcılar'}
                   </h3>
                   <button
                     type="button"
                     onClick={() => setShowAllProvidersModal(true)}
-                    className="text-xs text-violet-400 hover:text-violet-300"
+                    className="text-xs text-violet-400 hover:text-violet-300 whitespace-nowrap"
                   >
                     {isEn
                       ? `Show all providers (${formatNumberTr(PROVIDERS_CATALOG.length)})`
@@ -1214,15 +1231,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {PROVIDERS_CATALOG.filter((p) => p.popular).map((provider) => {
                     const isConnected = isProviderConnected(connectedProviders, provider.id);
                     return (
-                      <div key={provider.id} className="flex items-center justify-between gap-4 p-4">
-                        <div className="min-w-0">
-                          <div className="text-[13.5px] font-medium text-zinc-100">{provider.name}</div>
+                      <div key={provider.id} className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-medium text-zinc-100 truncate">{provider.name}</div>
                           <div className="text-xs text-zinc-500 truncate">{provider.description}</div>
                         </div>
                         <button
                           type="button"
                           onClick={() => openConnectDialog(provider)}
-                          className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/[0.06] shrink-0"
+                          className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/[0.06] shrink-0 whitespace-nowrap"
                           style={{ borderColor: 'var(--oc-border-strong)' }}
                         >
                           <Plus className="h-3.5 w-3.5" />
@@ -1239,8 +1256,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* MODELS TAB */}
           {activeTab === 'models' && (
             <div className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
                   <h2 className="text-xl font-semibold text-zinc-100">{isEn ? 'Models' : 'Modeller'}</h2>
                   <p className="mt-1 text-[13px] text-zinc-500">
                     {isEn
@@ -1251,7 +1268,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setCustomModelOpen(true)}
-                  className="flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-black hover:bg-white"
+                  className="flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-2 sm:py-1.5 text-xs font-medium text-black hover:bg-white shrink-0 whitespace-nowrap"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>{isEn ? 'Add Custom Model' : 'Özel Model Ekle'}</span>
@@ -1259,14 +1276,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div
-                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 rounded-xl border p-4"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 rounded-xl border p-4"
                 style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-[13.5px] font-medium text-zinc-100">
                     {isEn ? 'Title generation model' : 'Başlık oluşturma modeli'}
                   </div>
-                  <div className="text-xs text-zinc-500">
+                  <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                     {isEn ? 'Model used to automatically name sessions' : 'Oturum başlıklarını otomatik adlandırma modeli'}
                   </div>
                 </div>
@@ -1277,7 +1294,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     showToast(isEn ? 'Title model updated.' : 'Başlık modeli güncellendi.');
                   }}
                   aria-label="Başlık oluşturma modeli"
-                  className="max-w-full sm:max-w-[220px] rounded-lg border bg-black/40 px-3 py-1.5 text-xs text-zinc-200 outline-none"
+                  className="w-full sm:w-[220px] min-w-0 rounded-lg border bg-black/40 px-3 py-2 sm:py-1.5 text-xs text-zinc-200 outline-none shrink-0"
                   style={{ borderColor: 'var(--oc-border-strong)' }}
                 >
                   <option value="auto">{isEn ? 'Automatic' : 'Otomatik'}</option>
@@ -1294,7 +1311,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <div
-                  className="flex flex-1 items-center gap-2 rounded-lg border px-3 py-2"
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-3 py-2"
                   style={{ backgroundColor: 'var(--oc-bg-input)', borderColor: 'var(--oc-border)' }}
                 >
                   <Search className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
@@ -1306,7 +1323,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setModelRenderLimit(80);
                     }}
                     placeholder={isEn ? 'Search models or providers...' : 'Model veya sağlayıcı ara...'}
-                    className="w-full bg-transparent text-xs text-zinc-100 outline-none"
+                    className="w-full min-w-0 bg-transparent text-xs text-zinc-100 outline-none"
                   />
                 </div>
                 <select
@@ -1316,7 +1333,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setModelRenderLimit(80);
                   }}
                   aria-label="Sağlayıcı filtresi"
-                  className="rounded-lg border bg-black/40 px-3 py-2 text-xs text-zinc-200 outline-none sm:w-52"
+                  className="w-full min-w-0 sm:w-52 rounded-lg border bg-black/40 px-3 py-2 text-xs text-zinc-200 outline-none shrink-0"
                   style={{ borderColor: 'var(--oc-border-strong)' }}
                 >
                   <option value="popular">{isEn ? 'Popular & Connected' : 'Popüler ve Bağlılar'}</option>
@@ -1330,7 +1347,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </select>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] text-zinc-500 px-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 px-1">
                 <span>
                   {formatNumberTr(filteredModels.length)} {isEn ? 'models matched' : 'model listeleniyor'}
                 </span>
@@ -1353,11 +1370,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   displayedModels.map((model) => {
                     const key = getModelKey(model);
                     return (
-                      <div key={key} className="flex items-center justify-between gap-4 px-4 py-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                      <div key={key} className="flex items-center justify-between gap-3 sm:gap-4 px-4 py-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
                             <span className="text-[13px] font-medium text-zinc-100 truncate">{model.name}</span>
-                            {model.isFree && <span className="text-[11px] text-emerald-400">Ücretsiz</span>}
+                            {model.isFree && <span className="text-[11px] text-emerald-400 shrink-0 whitespace-nowrap">Ücretsiz</span>}
                           </div>
                           <div className="font-mono text-[11px] text-zinc-500 truncate">
                             {model.providerName} · {model.id} · {formatNumberTr(model.contextWindow)} bağlam
@@ -1394,53 +1411,82 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* EXTENSIONS TAB */}
+          {/* EXTENSIONS TAB — PLUGINS & MCP HUB */}
           {activeTab === 'extensions' && (
-            <div className="space-y-6">
+            <div className="space-y-8">
               <div>
-                <h2 className="text-xl font-semibold text-zinc-100">Uzantılar</h2>
+                <h2 className="text-xl font-semibold text-zinc-100">Uzantılar & Eklentiler</h2>
                 <p className="mt-1 text-[13px] text-zinc-500">
-                  Yerleşik araçlar, alt ajan becerileri ve MCP sunucularını yönetin
+                  Resmi/topluluk eklentilerini bağlayın, özel MCP sunucuları ekleyin ve çekirdek ajan yetkilerini yönetin
                 </p>
               </div>
-              <div
-                className="divide-y rounded-xl border"
-                style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
-              >
-                {[
-                  { id: 'filesystem' as const, name: 'Dosya Sistemi Araçları', desc: 'list_files, read_file, write_file, apply_diff, search_files' },
-                  { id: 'terminal' as const, name: 'Sandbox Terminal Yürütücüsü', desc: 'npm run build, tsc, ls ve test doğrulama komutları' },
-                  { id: 'subagents' as const, name: 'Alt Ajan Orkestrasyonu', desc: 'Coder-fast ve paralel alt ajan görev akışı' },
-                  { id: 'git_mcp' as const, name: 'Git & Harici MCP Köprüsü', desc: 'Yerel sunucu üzerinden harici MCP araçları' },
-                ].map((ext) => {
-                  const extState = preferences.extensions ?? {
-                    filesystem: true,
-                    terminal: true,
-                    subagents: true,
-                    git_mcp: false,
-                  };
-                  return (
-                    <div key={ext.id} className="flex items-center justify-between gap-4 p-4">
-                      <div>
-                        <div className="text-[13.5px] font-medium text-zinc-100">{ext.name}</div>
-                        <div className="font-mono text-[11.5px] text-zinc-500">{ext.desc}</div>
+
+              {onChangeIntegrations && (
+                <PluginsHub
+                  integrations={integrations}
+                  onChangeIntegrations={onChangeIntegrations}
+                  projectMemoryMarkdown={projectMemoryMarkdown}
+                  onChangeProjectMemory={(nextMd) => onChangeProjectMemory?.(nextMd)}
+                  onNotifyToast={showToast}
+                  onToggleGithubDownloadExtension={(enabled) => {
+                    onUpdatePreferences({
+                      extensions: {
+                        filesystem: true,
+                        terminal: true,
+                        subagents: true,
+                        git_mcp: enabled,
+                        ...(preferences.extensions ?? {}),
+                        github_download: enabled,
+                      },
+                    });
+                  }}
+                />
+              )}
+
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-medium text-zinc-400">Çekirdek Çalışma Zamanı Araçları</h3>
+                <div
+                  className="divide-y rounded-xl border"
+                  style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
+                >
+                  {[
+                    { id: 'filesystem' as const, name: 'Dosya Sistemi Araçları', desc: 'list_files, read_file, write_file, apply_diff, search_files' },
+                    { id: 'terminal' as const, name: 'Sandbox Terminal Yürütücüsü', desc: 'npm run build, tsc, ls ve test doğrulama komutları' },
+                    { id: 'subagents' as const, name: 'Alt Ajan Orkestrasyonu', desc: 'Coder-fast ve paralel alt ajan görev akışı' },
+                    { id: 'github_download' as const, name: 'GitHub Dosya ve Repo İndirici (İsteğe Bağlı)', desc: 'download_github: açık GitHub dosya veya repolarını doğrudan çalışma alanına indirir' },
+                    { id: 'git_mcp' as const, name: 'Git & Harici MCP Köprüsü', desc: 'Yerel sunucu üzerinden harici MCP araçları' },
+                  ].map((ext) => {
+                    const extState = {
+                      filesystem: true,
+                      terminal: true,
+                      subagents: true,
+                      git_mcp: false,
+                      github_download: false,
+                      ...(preferences.extensions ?? {}),
+                    };
+                    return (
+                      <div key={ext.id} className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13.5px] font-medium text-zinc-100">{ext.name}</div>
+                          <div className="mt-0.5 font-mono text-[11.5px] text-zinc-500 break-words">{ext.desc}</div>
+                        </div>
+                        <SwitchToggle
+                          checked={Boolean(extState[ext.id])}
+                          onChange={(val) => {
+                            onUpdatePreferences({
+                              extensions: {
+                                ...extState,
+                                [ext.id]: val,
+                              },
+                            });
+                            showToast(`${ext.name} ${val ? 'etkinleştirildi' : 'devre dışı bırakıldı'}.`);
+                          }}
+                          label={ext.name}
+                        />
                       </div>
-                      <SwitchToggle
-                        checked={Boolean(extState[ext.id])}
-                        onChange={(val) => {
-                          onUpdatePreferences({
-                            extensions: {
-                              ...extState,
-                              [ext.id]: val,
-                            },
-                          });
-                          showToast(`${ext.name} ${val ? 'etkinleştirildi' : 'devre dışı bırakıldı'}.`);
-                        }}
-                        label={ext.name}
-                      />
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
@@ -1551,39 +1597,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="p-4 space-y-2.5">
                   <div className="text-[13.5px] font-medium text-zinc-100">Sunucu Bağlantı Testi</div>
-                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                     <input
                       type="text"
                       value={preferences.localBridgeUrl}
                       onChange={(e) => onUpdatePreferences({ localBridgeUrl: e.target.value })}
-                      className="min-w-0 flex-1 rounded-lg border bg-black/50 px-3 py-2 font-mono text-xs text-zinc-100 outline-none"
+                      className="w-full min-w-0 sm:flex-1 rounded-lg border bg-black/50 px-3 py-2 font-mono text-xs text-zinc-100 outline-none"
                       style={{ borderColor: 'var(--oc-border-strong)' }}
                     />
-                    <button
-                      type="button"
-                      onClick={testBuiltinServer}
-                      className="shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
-                    >
-                      Dahili Sunucu
-                    </button>
-                    <button
-                      type="button"
-                      onClick={testLocalBridge}
-                      className="shrink-0 rounded-lg border px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/[0.06]"
-                      style={{ borderColor: 'var(--oc-border-strong)' }}
-                    >
-                      Termux Test
-                    </button>
+                    <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={testBuiltinServer}
+                        className="shrink-0 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+                      >
+                        Dahili Sunucu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={testLocalBridge}
+                        className="shrink-0 whitespace-nowrap rounded-lg border px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/[0.06]"
+                        style={{ borderColor: 'var(--oc-border-strong)' }}
+                      >
+                        Termux Test
+                      </button>
+                    </div>
                   </div>
                   {bridgeTestResult && (
-                    <p className="text-xs leading-relaxed text-zinc-300">{bridgeTestResult}</p>
+                    <p className="text-xs leading-relaxed text-zinc-300 break-words">{bridgeTestResult}</p>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">Sandbox dosyalarını sıfırla</div>
-                    <div className="text-xs text-zinc-500">
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
                       Çalışma alanındaki sanal dosyaları temizler ve başlangıç durumuna döndürür
                     </div>
                   </div>
@@ -1593,7 +1641,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onResetVirtualFiles();
                       showToast('Çalışma alanı dosyaları sıfırlandı.');
                     }}
-                    className="rounded-lg border px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.06]"
+                    className="shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.06]"
                     style={{ borderColor: 'var(--oc-border-strong)' }}
                   >
                     Sıfırla
@@ -1616,10 +1664,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="divide-y rounded-xl border"
                 style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
               >
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">Cihaz eşleştirme kodu</div>
-                    <div className="text-xs text-zinc-500">Başka bir cihazdan bağlanmak için</div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">Başka bir cihazdan bağlanmak için</div>
                   </div>
                   <button
                     type="button"
@@ -1627,16 +1675,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       navigator.clipboard?.writeText(pairingCode);
                       showToast('Eşleştirme kodu kopyalandı.');
                     }}
-                    className="rounded-lg border border-zinc-700 bg-black/50 px-3 py-1.5 font-mono text-xs text-zinc-100 hover:bg-white/[0.06]"
+                    className="shrink-0 whitespace-nowrap rounded-lg border border-zinc-700 bg-black/50 px-3 py-1.5 font-mono text-xs text-zinc-100 hover:bg-white/[0.06]"
                     title="Kopyalamak için tıklayın"
                   >
                     {pairingCode}
                   </button>
                 </div>
-                <div className="flex items-center justify-between gap-4 p-4">
-                  <div>
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[13.5px] font-medium text-zinc-100">Uzaktan erişim</div>
-                    <div className="text-xs text-zinc-500">Eşleştirilmiş cihazların yerel sunucuya bağlanmasına izin ver</div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">Eşleştirilmiş cihazların yerel sunucuya bağlanmasına izin ver</div>
                   </div>
                   <SwitchToggle
                     checked={Boolean(preferences.pairingRemoteAccess)}
@@ -1669,10 +1717,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   { key: 'experimentalSources' as const, title: 'Sources', desc: 'Okunan ve aranan dosyaları kaynak kartı olarak göster' },
                   { key: 'experimentalUnifiedSearch' as const, title: 'Birleşik arama', desc: 'Oturumlar, projeler ve dosyalar için tek komut arama penceresi' },
                 ].map((item) => (
-                  <div key={item.key} className="flex items-center justify-between gap-4 p-4">
-                    <div>
+                  <div key={item.key} className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                    <div className="min-w-0 flex-1">
                       <div className="text-[13.5px] font-medium text-zinc-100">{item.title}</div>
-                      <div className="text-xs text-zinc-500">{item.desc}</div>
+                      <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">{item.desc}</div>
                     </div>
                     <SwitchToggle
                       checked={preferences[item.key]}
@@ -1957,14 +2005,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       {actionToast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-[70] flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium text-zinc-100 shadow-2xl"
+          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-5 sm:right-5 z-[70] flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium text-zinc-100 shadow-2xl"
           style={{
             backgroundColor: 'var(--oc-bg-elevated)',
             borderColor: 'var(--oc-border-strong)',
           }}
         >
           <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-          <span>{actionToast}</span>
+          <span className="truncate">{actionToast}</span>
         </div>
       )}
     </div>

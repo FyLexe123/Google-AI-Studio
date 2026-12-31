@@ -73,7 +73,7 @@ export const WORKER_PRESETS: WorkerPresetDefinition[] = [
     role: 'Ana Kodlayıcı',
     permissionBadge: '✏️ Tam Kod + Web',
     permissionShortLabel: 'read · write · edit · del · web',
-    allowedTools: ['read_file', 'write_file', 'apply_diff', 'delete_file', 'list_files', 'search_files', 'web_search', 'fetch_webpage'],
+    allowedTools: ['read_file', 'write_file', 'apply_diff', 'delete_file', 'list_files', 'search_files', 'web_search', 'fetch_webpage', 'download_github'],
     toolSummary: 'read_file, write_file, apply_diff, delete_file, web_search, fetch_webpage',
     defaultEffort: 'High',
     autoRouterHint: 'Qwen4 35B A3B · High',
@@ -92,7 +92,7 @@ export const WORKER_PRESETS: WorkerPresetDefinition[] = [
     role: 'Hızlı Kodlayıcı',
     permissionBadge: '✏️ Hızlı Kod + Web',
     permissionShortLabel: 'read · write · edit · web',
-    allowedTools: ['read_file', 'write_file', 'apply_diff', 'web_search', 'fetch_webpage'],
+    allowedTools: ['read_file', 'write_file', 'apply_diff', 'web_search', 'fetch_webpage', 'download_github'],
     toolSummary: 'read_file, write_file, apply_diff, web_search, fetch_webpage (dosya silme kapalı)',
     defaultEffort: 'Low',
     autoRouterHint: 'Nemotron 3.5 Lightning 30B · Low/Med',
@@ -167,7 +167,7 @@ export function resolveWorkerPresetByName(name?: string): WorkerPresetDefinition
  */
 export function suggestPresetForTool(toolName: string): WorkerPresetDefinition {
   if (toolName === 'delete_file') return getWorkerPresetById('coder_main')!;
-  if (toolName === 'write_file' || toolName === 'apply_diff') return getWorkerPresetById('coder_main')!;
+  if (toolName === 'write_file' || toolName === 'apply_diff' || toolName === 'download_github') return getWorkerPresetById('coder_main')!;
   if (['run_terminal', 'listUsbDevices', 'sendUsbCommand', 'readUsbSerial'].includes(toolName)) {
     return getWorkerPresetById('runner_usb')!;
   }

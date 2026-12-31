@@ -1,5 +1,6 @@
 import { VirtualFile } from '../types/opencode';
 import { inferLanguageFromPath } from '../utils/agentLogic';
+import { getPersistentItem, removePersistentItem, setPersistentItem } from '../utils/nativePrefs';
 
 export type DeviceFolderBackend = 'android_saf';
 
@@ -46,9 +47,9 @@ let activeFolderName = '';
 function saveMeta(meta: { backend: DeviceFolderBackend; name: string; uri: string } | null) {
   try {
     if (!meta) {
-      localStorage.removeItem(LS_FOLDER_META);
+      removePersistentItem(LS_FOLDER_META);
     } else {
-      localStorage.setItem(LS_FOLDER_META, JSON.stringify(meta));
+      setPersistentItem(LS_FOLDER_META, JSON.stringify(meta));
     }
   } catch {
     // ignore storage errors
@@ -57,7 +58,7 @@ function saveMeta(meta: { backend: DeviceFolderBackend; name: string; uri: strin
 
 function loadMeta(): { backend: DeviceFolderBackend; name: string; uri: string } | null {
   try {
-    const raw = localStorage.getItem(LS_FOLDER_META);
+    const raw = getPersistentItem(LS_FOLDER_META);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { backend: string; name: string; uri?: string };
     if (parsed.backend !== 'android_saf' || !parsed.uri) return null;
@@ -69,7 +70,7 @@ function loadMeta(): { backend: DeviceFolderBackend; name: string; uri: string }
 
 export function isFolderPromptDismissed(): boolean {
   try {
-    return localStorage.getItem(LS_PROMPT_DISMISSED) === '1';
+    return getPersistentItem(LS_PROMPT_DISMISSED) === '1';
   } catch {
     return false;
   }
@@ -77,8 +78,8 @@ export function isFolderPromptDismissed(): boolean {
 
 export function setFolderPromptDismissed(val: boolean): void {
   try {
-    if (val) localStorage.setItem(LS_PROMPT_DISMISSED, '1');
-    else localStorage.removeItem(LS_PROMPT_DISMISSED);
+    if (val) setPersistentItem(LS_PROMPT_DISMISSED, '1');
+    else removePersistentItem(LS_PROMPT_DISMISSED);
   } catch {
     // ignore
   }
@@ -106,18 +107,22 @@ export async function restoreSavedDeviceFolder(): Promise<{
 
   if (hasAndroidSAF() && window.AndroidSAF) {
     let safMeta = meta;
-    if (!safMeta && typeof window.AndroidSAF.getSavedFolder === 'function') {
+    let safReadOnly = false;
+    if (typeof window.AndroidSAF.getSavedFolder === 'function') {
       try {
         const rawSaved = window.AndroidSAF.getSavedFolder();
         if (rawSaved) {
-          const parsed = JSON.parse(rawSaved) as { uri: string; name: string };
+          const parsed = JSON.parse(rawSaved) as { uri: string; name: string; readOnly?: boolean };
           if (parsed.uri) {
-            safMeta = {
-              backend: 'android_saf',
-              name: parsed.name || 'Android Klasörü',
-              uri: parsed.uri,
-            };
-            saveMeta(safMeta);
+            safReadOnly = Boolean(parsed.readOnly);
+            if (!safMeta || safMeta.uri !== parsed.uri) {
+              safMeta = {
+                backend: 'android_saf',
+                name: parsed.name || 'Android Klasörü',
+                uri: parsed.uri,
+              };
+              saveMeta(safMeta);
+            }
           }
         }
       } catch {
@@ -138,7 +143,7 @@ export async function restoreSavedDeviceFolder(): Promise<{
             folderName: safMeta.name,
             folderPath: safMeta.uri,
             fileCount: files.length,
-            readOnly: false,
+            readOnly: safReadOnly,
           },
           files,
         };
@@ -151,7 +156,7 @@ export async function restoreSavedDeviceFolder(): Promise<{
             folderName: safMeta.name,
             folderPath: safMeta.uri,
             fileCount: 0,
-            readOnly: false,
+            readOnly: safReadOnly,
           },
           files: null,
         };
@@ -188,14 +193,14 @@ export async function pickDeviceFolder(): Promise<{
     throw new Error('Android klasör seçici (SAF) bu ortamda aktif değil. APK olarak çalıştırın.');
   }
 
-  let picked: { uri: string; name: string } | null = null;
+  let picked: { uri: string; name: string; readOnly?: boolean } | null = null;
   if (typeof window.AndroidSAF.openFolderPicker === 'function') {
-    picked = await new Promise<{ uri: string; name: string } | null>((resolve) => {
+    picked = await new Promise<{ uri: string; name: string; readOnly?: boolean } | null>((resolve) => {
       window.__onAndroidSAFFolderPicked = (payloadJson) => {
         delete window.__onAndroidSAFFolderPicked;
         if (!payloadJson) return resolve(null);
         try {
-          resolve(JSON.parse(payloadJson) as { uri: string; name: string });
+          resolve(JSON.parse(payloadJson) as { uri: string; name: string; readOnly?: boolean });
         } catch {
           resolve(null);
         }
@@ -206,7 +211,7 @@ export async function pickDeviceFolder(): Promise<{
     const raw = await window.AndroidSAF.pickFolder();
     picked =
       typeof raw === 'string'
-        ? (JSON.parse(raw) as { uri: string; name: string } | null)
+        ? (JSON.parse(raw) as { uri: string; name: string; readOnly?: boolean } | null)
         : raw;
   }
 
@@ -229,7 +234,7 @@ export async function pickDeviceFolder(): Promise<{
       folderName: activeFolderName,
       folderPath: picked.uri,
       fileCount: files.length,
-      readOnly: false,
+      readOnly: Boolean(picked.readOnly),
     },
     files,
   };

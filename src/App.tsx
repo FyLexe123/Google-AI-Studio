@@ -1,20 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   ChevronLeft,
   ChevronRight,
-  FolderCode,
+  FileCode2,
   FolderOpen,
   Layers,
+  LayoutGrid,
   LogIn,
   Menu,
-  MoreHorizontal,
-  PanelLeftOpen,
-  PanelRight,
   Plus,
+  Puzzle,
   Settings,
   Sparkles,
   Terminal,
-  Trash2,
   Usb,
   X,
   Zap,
@@ -26,6 +25,7 @@ import {
   ChatMessage,
   ChatSession,
   ConnectedProviderConfig,
+  InstalledIntegration,
   ModelDefinition,
   OrchestratorWorker,
   ReasoningEffort,
@@ -36,13 +36,24 @@ import {
 import { INITIAL_MODELS_CATALOG, PROVIDERS_CATALOG } from './data/providersAndModels';
 import { DEFAULT_PREFERENCES, INITIAL_VIRTUAL_FILES, SEEDED_SESSIONS } from './data/seedData';
 import {
+  DEFAULT_PROJECT_MEMORY_MD,
+  buildInitialInstalledIntegrations,
+} from './data/pluginsCatalog';
+import {
   findSelectedModel,
   formatTokenCount,
   getModelKey,
   simulateTerminalCommand,
   vfsWriteFile,
 } from './utils/agentLogic';
+import {
+  clearPersistentPrefs,
+  getPersistentItem,
+  removePersistentItem,
+  setPersistentItem,
+} from './utils/nativePrefs';
 import { fetchProviderLiveModels, runAgentConversation } from './services/llmEngine';
+import { sendIntegrationNotification } from './services/integrationsService';
 import { Sidebar } from './components/Sidebar';
 import { OpenCodeLogo } from './components/OpenCodeLogo';
 import { PromptBox } from './components/PromptBox';
@@ -55,7 +66,7 @@ import {
   LinuxBootstrapWizard,
   isLinuxWizardDismissed,
 } from './components/LinuxBootstrapWizard';
-import { OrchestratorStudio } from './components/OrchestratorStudio';
+import { OrchestratorProfileConfig, OrchestratorStudio } from './components/OrchestratorStudio';
 import { createDefaultOrchestratorWorkers } from './utils/autoRouter';
 import { execAndroidLinux, getAndroidLinuxStatus, hasAndroidLinux } from './services/androidLinux';
 import {
@@ -82,11 +93,14 @@ const STORAGE_KEYS = {
   SESSIONS: 'opencode_sessions_v2',
   FILES: 'opencode_vfs_files_v2',
   WORKSPACE: 'opencode_workspace_v2',
+  ORCHESTRATOR_CONFIG: 'opencode_orchestrator_config_v1',
+  INTEGRATIONS: 'opencode_plugins_mcp_v1',
+  PROJECT_MEMORY: 'opencode_project_memory_v1',
 };
 
-function loadJson<T>(key: string, fallback: T): T {
+function loadJson<T>(key: string, fallback: T, preferNative = false): T {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = preferNative ? getPersistentItem(key) : localStorage.getItem(key);
     if (!raw) return fallback;
     return JSON.parse(raw) as T;
   } catch {
@@ -96,24 +110,24 @@ function loadJson<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [preferences, setPreferences] = useState<AppPreferences>(() =>
-    loadJson(STORAGE_KEYS.PREFS, DEFAULT_PREFERENCES)
+    loadJson(STORAGE_KEYS.PREFS, DEFAULT_PREFERENCES, true)
   );
   const [connectedProviders, setConnectedProviders] = useState<Record<string, ConnectedProviderConfig>>(() =>
-    loadJson(STORAGE_KEYS.PROVIDERS, {})
+    loadJson(STORAGE_KEYS.PROVIDERS, {}, true)
   );
   const [disabledModelKeys, setDisabledModelKeys] = useState<string[]>(() => {
     try {
-      localStorage.removeItem('opencode_models_v2');
+      removePersistentItem('opencode_models_v2');
     } catch {
       // ignore storage errors
     }
-    return loadJson(STORAGE_KEYS.DISABLED_MODELS, []);
+    return loadJson(STORAGE_KEYS.DISABLED_MODELS, [], true);
   });
   const [customModels, setCustomModels] = useState<ModelDefinition[]>(() =>
-    loadJson(STORAGE_KEYS.CUSTOM_MODELS, [])
+    loadJson(STORAGE_KEYS.CUSTOM_MODELS, [], true)
   );
   const [recentModelKeys, setRecentModelKeys] = useState<string[]>(() =>
-    loadJson(STORAGE_KEYS.RECENT_MODELS, [])
+    loadJson(STORAGE_KEYS.RECENT_MODELS, [], true)
   );
   const [sessions, setSessions] = useState<ChatSession[]>(() =>
     loadJson(STORAGE_KEYS.SESSIONS, SEEDED_SESSIONS)
@@ -122,7 +136,7 @@ export default function App() {
     loadJson(STORAGE_KEYS.FILES, INITIAL_VIRTUAL_FILES)
   );
   const [workspaceInfo, setWorkspaceInfo] = useState<{ name: string; path: string }>(() =>
-    loadJson(STORAGE_KEYS.WORKSPACE, { name: 'proje', path: '/workspace' })
+    loadJson(STORAGE_KEYS.WORKSPACE, { name: 'proje', path: '/workspace' }, true)
   );
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -133,22 +147,24 @@ export default function App() {
   const [sidebarDesktopOpen, setSidebarDesktopOpen] = useState(true);
   const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
-  const [workspaceDrawerTab, setWorkspaceDrawerTab] = useState<'files' | 'terminal'>('files');
+  const [workspaceDrawerTab, setWorkspaceDrawerTab] = useState<'files' | 'diff' | 'terminal'>('files');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('preferences');
   const [autoConnectProviderId, setAutoConnectProviderId] = useState<string | null>(null);
-  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [headerHidden, setHeaderHidden] = useState(false);
   const [backgroundModalOpen, setBackgroundModalOpen] = useState(false);
 
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<AgentMode>('Orchestrator');
   const [selectedModelKey, setSelectedModelKey] = useState<string | null>(() =>
-    loadJson<string | null>(STORAGE_KEYS.SELECTED_MODEL, null)
+    loadJson<string | null>(STORAGE_KEYS.SELECTED_MODEL, null, true)
   );
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('Auto');
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([]);
   const [openModelSelectorSignal, setOpenModelSelectorSignal] = useState(0);
+  const [openSkillsSheetSignal, setOpenSkillsSheetSignal] = useState(0);
 
   const [deviceFolderState, setDeviceFolderState] = useState<DeviceFolderState>({
     connected: false,
@@ -164,10 +180,47 @@ export default function App() {
   const [usbModalOpen, setUsbModalOpen] = useState(false);
   const [linuxWizardOpen, setLinuxWizardOpen] = useState(false);
   const [orchestratorStudioOpen, setOrchestratorStudioOpen] = useState(false);
-  const [autoRouterEnabled, setAutoRouterEnabled] = useState(true);
-  const [orchestratorWorkers, setOrchestratorWorkers] = useState<OrchestratorWorker[]>(() =>
-    createDefaultOrchestratorWorkers(null)
-  );
+  const [autoRouterEnabled, setAutoRouterEnabled] = useState<boolean>(() => {
+    const saved = loadJson<{ autoRouterEnabled?: boolean } | null>(STORAGE_KEYS.ORCHESTRATOR_CONFIG, null, true);
+    return saved?.autoRouterEnabled !== undefined ? Boolean(saved.autoRouterEnabled) : true;
+  });
+  const [orchestratorWorkers, setOrchestratorWorkers] = useState<OrchestratorWorker[]>(() => {
+    const saved = loadJson<{ workers?: OrchestratorWorker[] } | null>(STORAGE_KEYS.ORCHESTRATOR_CONFIG, null, true);
+    if (saved?.workers && Array.isArray(saved.workers) && saved.workers.length > 0) {
+      return saved.workers.map((w) => ({ ...w, enabled: w.enabled !== false, status: 'waiting' }));
+    }
+    return createDefaultOrchestratorWorkers(null);
+  });
+  const [installedIntegrations, setInstalledIntegrations] = useState<InstalledIntegration[]>(() => {
+    const base = buildInitialInstalledIntegrations();
+    const saved = loadJson<InstalledIntegration[] | null>(STORAGE_KEYS.INTEGRATIONS, null, true);
+    if (!saved || !Array.isArray(saved) || saved.length === 0) return base;
+    const savedMap = new Map(saved.map((s) => [s.id, s]));
+    const merged = base.map((b) => {
+      const match = savedMap.get(b.id);
+      return match
+        ? {
+            ...b,
+            connected: Boolean(match.connected),
+            config: { ...b.config, ...(match.config || {}) },
+            targetWorkers: Array.isArray(match.targetWorkers) ? match.targetWorkers : b.targetWorkers,
+            endpointUrl: match.endpointUrl ?? b.endpointUrl,
+            authToken: match.authToken ?? b.authToken,
+            connectedAt: match.connectedAt,
+          }
+        : b;
+    });
+    const customSaved = saved.filter((s) => s.kind !== 'catalog');
+    return [...customSaved, ...merged];
+  });
+  const [projectMemoryMarkdown, setProjectMemoryMarkdown] = useState<string>(() => {
+    try {
+      const raw = getPersistentItem(STORAGE_KEYS.PROJECT_MEMORY);
+      return raw || DEFAULT_PROJECT_MEMORY_MD;
+    } catch {
+      return DEFAULT_PROJECT_MEMORY_MD;
+    }
+  });
 
   // Auto-open Proot Linux Bootstrap Wizard on first launch inside Android APK
   useEffect(() => {
@@ -181,6 +234,7 @@ export default function App() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const queuedPromptsRef = useRef<string[]>([]);
   const streamScrollRef = useRef<HTMLDivElement>(null);
+  const lastScrollTopRef = useRef(0);
   const pendingSwitchResolversRef = useRef<
     Record<
       string,
@@ -346,27 +400,27 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [preferences.layoutStyle, settingsOpen, backgroundModalOpen, workspaceDrawerOpen]);
 
-  // Persist core state in localStorage
+  // Persist core state in localStorage + native SharedPreferences bridge
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.PREFS, JSON.stringify(preferences));
+    setPersistentItem(STORAGE_KEYS.PREFS, JSON.stringify(preferences));
   }, [preferences]);
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.PROVIDERS, JSON.stringify(connectedProviders));
+    setPersistentItem(STORAGE_KEYS.PROVIDERS, JSON.stringify(connectedProviders));
   }, [connectedProviders]);
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.DISABLED_MODELS, JSON.stringify(disabledModelKeys));
+    setPersistentItem(STORAGE_KEYS.DISABLED_MODELS, JSON.stringify(disabledModelKeys));
   }, [disabledModelKeys]);
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.CUSTOM_MODELS, JSON.stringify(customModels));
+    setPersistentItem(STORAGE_KEYS.CUSTOM_MODELS, JSON.stringify(customModels));
   }, [customModels]);
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.RECENT_MODELS, JSON.stringify(recentModelKeys));
+    setPersistentItem(STORAGE_KEYS.RECENT_MODELS, JSON.stringify(recentModelKeys));
   }, [recentModelKeys]);
   useEffect(() => {
     if (selectedModelKey) {
-      localStorage.setItem(STORAGE_KEYS.SELECTED_MODEL, JSON.stringify(selectedModelKey));
+      setPersistentItem(STORAGE_KEYS.SELECTED_MODEL, JSON.stringify(selectedModelKey));
     } else {
-      localStorage.removeItem(STORAGE_KEYS.SELECTED_MODEL);
+      removePersistentItem(STORAGE_KEYS.SELECTED_MODEL);
     }
   }, [selectedModelKey]);
   useEffect(() => {
@@ -376,7 +430,7 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.FILES, JSON.stringify(virtualFiles));
   }, [virtualFiles]);
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.WORKSPACE, JSON.stringify(workspaceInfo));
+    setPersistentItem(STORAGE_KEYS.WORKSPACE, JSON.stringify(workspaceInfo));
   }, [workspaceInfo]);
 
   const models = useMemo(() => {
@@ -396,6 +450,29 @@ export default function App() {
     return [...mergedCustom, ...baseModels];
   }, [customModels, disabledModelKeys]);
 
+  useEffect(() => {
+    setPersistentItem(STORAGE_KEYS.INTEGRATIONS, JSON.stringify(installedIntegrations));
+  }, [installedIntegrations]);
+
+  useEffect(() => {
+    setPersistentItem(STORAGE_KEYS.PROJECT_MEMORY, projectMemoryMarkdown);
+  }, [projectMemoryMarkdown]);
+
+  useEffect(() => {
+    setPersistentItem(
+      STORAGE_KEYS.ORCHESTRATOR_CONFIG,
+      JSON.stringify({
+        autoRouterEnabled,
+        workers: orchestratorWorkers,
+      })
+    );
+  }, [autoRouterEnabled, orchestratorWorkers]);
+
+  const activeOrchestratorWorkerCount = useMemo(
+    () => orchestratorWorkers.filter((w) => w.enabled !== false).length,
+    [orchestratorWorkers]
+  );
+
   const selectedModel = useMemo(
     () => findSelectedModel(models, selectedModelKey),
     [models, selectedModelKey]
@@ -406,16 +483,6 @@ export default function App() {
     [sessions, activeSessionId]
   );
 
-  const latestAssistantMsg = useMemo(() => {
-    if (!activeSession) return null;
-    for (let i = activeSession.messages.length - 1; i >= 0; i--) {
-      if (activeSession.messages[i].role === 'assistant') {
-        return activeSession.messages[i];
-      }
-    }
-    return null;
-  }, [activeSession]);
-
   const activeSubAgents = useMemo(() => {
     if (!activeSession) return [];
     return activeSession.messages.flatMap((m) => m.subAgents ?? []);
@@ -425,6 +492,36 @@ export default function App() {
     () => activeSubAgents.find((s) => s.id === inspectedSubAgentId) ?? null,
     [activeSubAgents, inspectedSubAgentId]
   );
+
+  const sessionDiffItems = useMemo(() => {
+    if (!activeSession) return [];
+    return activeSession.messages
+      .flatMap((m) => m.blocks ?? [])
+      .flatMap((b) => (b.type === 'tool_group' ? b.items : []))
+      .filter((it) => it.toolName === 'write_file' || it.toolName === 'apply_diff');
+  }, [activeSession]);
+
+  useEffect(() => {
+    setHeaderHidden(false);
+    lastScrollTopRef.current = 0;
+  }, [activeSessionId]);
+
+  const handleStreamScroll = (e: React.UIEvent<HTMLElement>) => {
+    if (toolsMenuOpen) {
+      if (headerHidden) setHeaderHidden(false);
+      return;
+    }
+    const st = e.currentTarget.scrollTop;
+    const prev = lastScrollTopRef.current;
+    if (st <= 16) {
+      if (headerHidden) setHeaderHidden(false);
+    } else if (st > prev + 8 && st > 40) {
+      if (!headerHidden) setHeaderHidden(true);
+    } else if (st < prev - 6) {
+      if (headerHidden) setHeaderHidden(false);
+    }
+    lastScrollTopRef.current = st;
+  };
 
   const handleStopStreaming = () => {
     abortControllerRef.current?.abort();
@@ -618,7 +715,9 @@ export default function App() {
   };
 
   const handleSubmitPrompt = async (promptOverride?: string) => {
-    const trimmed = (promptOverride ?? input).trim();
+    const rawTrimmed = (promptOverride ?? input).trim();
+    const hasPendingAttachments = !promptOverride && attachments.length > 0;
+    const trimmed = rawTrimmed || (hasPendingAttachments ? 'Eklenen bağlam ve dosyaları incele.' : '');
     if (!trimmed) return;
     if (!selectedModel) return;
 
@@ -656,7 +755,7 @@ export default function App() {
     const userMsg: ChatMessage = {
       id: userMsgId,
       role: 'user',
-      content: trimmed,
+      content: rawTrimmed || (currentAttachments.map((a) => `@${a.name}`).join(' ')),
       createdAt: now,
       mode,
       attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
@@ -793,6 +892,10 @@ export default function App() {
         autoRouterModels: models,
         connectedProviders,
         modelSwitchMode: preferences.modelSwitchMode ?? 'ask',
+        orchestratorWorkers,
+        autoRouterEnabled,
+        installedIntegrations,
+        projectMemoryMarkdown,
         files: virtualFiles,
         workspacePath: workspaceInfo.path,
         executionEnvironment: preferences.executionEnvironment,
@@ -807,6 +910,9 @@ export default function App() {
               top: streamScrollRef.current.scrollHeight,
               behavior: preferences.reducedMotion ? 'auto' : 'smooth',
             });
+          },
+          onDynamicRouterSummary: (summary) => {
+            patchAssistantMsg((m) => ({ ...m, dynamicRouterSummary: summary }));
           },
           onSubAgentsChange: (subAgents) => {
             patchAssistantMsg((m) => ({ ...m, subAgents }));
@@ -849,6 +955,9 @@ export default function App() {
               autoEffortReason: reason,
             }));
           },
+          onUpdateProjectMemory: (nextMd) => {
+            setProjectMemoryMarkdown(nextMd);
+          },
           onRequestModelSwitch: (req) =>
             new Promise((resolve) => {
               let settled = false;
@@ -871,6 +980,10 @@ export default function App() {
             }),
         },
       });
+      void sendIntegrationNotification(
+        installedIntegrations,
+        `OpenCode görev tamamlandı (${mode} · ${selectedModel.name}): ${trimmed.slice(0, 140)}`
+      );
       if (
         preferences.notifyAgentDone &&
         typeof Notification !== 'undefined' &&
@@ -1008,42 +1121,20 @@ export default function App() {
     );
   };
 
-  const handleRunOrchestratorStudio = () => {
-    const orchestratorModelLabel = selectedModel
-      ? `${selectedModel.name} (${selectedModel.providerName})`
-      : 'Varsayılan Model';
-
-    const lines: string[] = [
-      '### Orkestratör Çalışma Bağlamı (Otomatik)',
-      `- **Ana Orkestratör:** \`${orchestratorModelLabel}\` · Efor: \`${reasoningEffort}\` · Auto Router: \`${autoRouterEnabled ? 'Açık' : 'Kapalı'}\``,
-      `- **Çalışma Alanı:** \`${deviceFolderState.connected ? deviceFolderState.folderName : workspaceInfo.name}\` (${virtualFiles.length} dosya)`,
-      '',
-      '**Aktif İşçiler:**',
-    ];
-
-    orchestratorWorkers.forEach((w) => {
-      const m = w.modelKey ? models.find((item) => getModelKey(item) === w.modelKey) : null;
-      const modelLabel = m ? `${m.name} (${m.providerName})` : orchestratorModelLabel;
-      const permLabel = w.permissionBadge || 'Sınırlı Yetki';
-      const toolsLabel = w.allowedTools?.length ? w.allowedTools.join(', ') : 'rol varsayılanı';
-      lines.push(
-        `- **${w.name}** (${w.role}) — Model: \`${modelLabel}\`, Efor: \`${w.effort}\`, Yetki: ${permLabel} (\`${toolsLabel}\`)`
-      );
-    });
-
-    lines.push(
-      '',
-      'Mevcut çalışma alanındaki dosyaları analiz et; her işçiyi yalnızca kendi yetkili araçlarıyla `spawn_subagent` üzerinden koordine ederek sonucu özetle.'
+  const handleSaveOrchestratorConfig = (config: OrchestratorProfileConfig) => {
+    if (config.mainModel) {
+      handleSelectModel(config.mainModel);
+    }
+    setReasoningEffort(config.mainEffort);
+    setAutoRouterEnabled(config.autoRouterEnabled);
+    setOrchestratorWorkers(
+      config.workers.map((w) => ({
+        ...w,
+        enabled: w.enabled !== false,
+        status: 'waiting',
+      }))
     );
-
-    setMode('Orchestrator');
-    setOrchestratorWorkers((prev) => prev.map((w) => ({ ...w, status: 'running' })));
     setOrchestratorStudioOpen(false);
-    void handleSubmitPrompt(lines.join('\n')).finally(() => {
-      setOrchestratorWorkers((prev) =>
-        prev.map((w) => (w.status === 'running' ? { ...w, status: 'done' } : w))
-      );
-    });
   };
 
   const handleRunTerminalCmd = async (command: string, envMode: 'host' | 'ubuntu' = 'host') => {
@@ -1345,259 +1436,288 @@ export default function App() {
           </div>
         )}
 
-        {/* Top Header Bar */}
-        <header
-          className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-2.5 sm:px-4 overflow-hidden"
-          style={{ borderColor: activeSession ? 'var(--oc-border)' : 'transparent' }}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {preferences.layoutStyle === 'sidebar' && (
+        {/* Main Viewport with Auto-Hide Minimalist Header */}
+        <div className="relative flex flex-1 min-h-0 flex-col">
+          {/* Auto-Hide Header Bar: Strictly 3 clean elements (☰ + Active Name | ⊞ Araçlar) */}
+          <header
+            className="absolute top-0 left-0 right-0 z-30 flex h-12 items-center justify-between gap-3 px-3 sm:px-4 backdrop-blur-md"
+            style={{
+              backgroundColor: activeSession ? 'rgba(9, 9, 11, 0.84)' : 'transparent',
+              borderBottom: activeSession ? '1px solid var(--oc-border)' : '1px solid transparent',
+              transform: headerHidden && activeSession ? 'translateY(-100%)' : 'translateY(0)',
+              transition: 'transform 200ms ease',
+            }}
+          >
+            {/* Left: ☰ + Active Folder/Session Name */}
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
-                onClick={() => setSidebarMobileOpen(true)}
-                className="flex md:hidden h-8 w-8 items-center justify-center rounded-md text-zinc-400 hover:bg-white/5"
-                aria-label="Menüyü aç"
-              >
-                <Menu className="h-4 w-4" />
-              </button>
-            )}
-
-            {preferences.layoutStyle === 'sidebar' && !sidebarDesktopOpen && (
-              <button
-                type="button"
-                onClick={() => setSidebarDesktopOpen(true)}
-                className="hidden md:flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-white/5 hover:text-zinc-200"
-                title="Kenar çubuğunu aç"
-                aria-label="Kenar çubuğunu aç"
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-              </button>
-            )}
-
-            {/* Active Working Folder Indicator & Switcher */}
-            <button
-              type="button"
-              onClick={() => {
-                setIsFirstLaunchFolderPrompt(false);
-                setFolderModalOpen(true);
-              }}
-              className="flex h-8 sm:h-7 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors shrink-0 max-w-[140px] sm:max-w-[190px] hover:bg-white/[0.06]"
-              style={{
-                backgroundColor: deviceFolderState.connected
-                  ? 'rgba(16, 185, 129, 0.08)'
-                  : deviceFolderState.needsPermission
-                    ? 'rgba(245, 158, 11, 0.1)'
-                    : 'var(--oc-bg-elevated)',
-                borderColor: deviceFolderState.connected
-                  ? 'rgba(16, 185, 129, 0.3)'
-                  : deviceFolderState.needsPermission
-                    ? 'rgba(245, 158, 11, 0.35)'
-                    : 'var(--oc-border-strong)',
-              }}
-              title={
-                deviceFolderState.connected
-                  ? `Bağlı klasör: ${deviceFolderState.folderName} (değiştirmek için tıkla)`
-                  : 'Çalışma klasörü seç ve izin ver'
-              }
-              aria-label="Çalışma klasörünü değiştir"
-            >
-              <FolderOpen
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  deviceFolderState.connected
-                    ? 'text-emerald-400'
-                    : deviceFolderState.needsPermission
-                      ? 'text-amber-400'
-                      : 'text-violet-400'
-                }`}
-              />
-              <span className="truncate text-zinc-200">
-                {deviceFolderState.connected
-                  ? deviceFolderState.folderName
-                  : deviceFolderState.needsPermission
-                    ? deviceFolderState.folderName || 'İzin Ver'
-                    : 'Klasör Seç'}
-              </span>
-              {deviceFolderState.connected && !deviceFolderState.readOnly && (
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
-              )}
-              {deviceFolderState.needsPermission && (
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-              )}
-            </button>
-
-            {activeSession && (
-              <div className="flex items-center gap-1.5 text-[13px] min-w-0">
-                <button
-                  type="button"
-                  onClick={() => navigateToSession(null)}
-                  className="flex items-center gap-1.5 text-zinc-400 hover:text-zinc-200 transition-colors shrink-0"
-                >
-                  <span className="flex h-4 w-4 items-center justify-center rounded bg-zinc-800 text-[10px] font-semibold text-zinc-300">
-                    A
-                  </span>
-                  <span className="hidden sm:inline">{activeSession.workspaceName}</span>
-                </button>
-                <ChevronRight className="h-3.5 w-3.5 text-zinc-600 shrink-0" />
-                {inspectedSubAgent ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setInspectedSubAgentId(null)}
-                      className="text-zinc-400 hover:text-zinc-200 truncate max-w-[160px]"
-                    >
-                      {activeSession.title}
-                    </button>
-                    <ChevronRight className="h-3.5 w-3.5 text-zinc-600 shrink-0" />
-                    <span className="font-medium text-zinc-100 truncate">
-                      {inspectedSubAgent.taskTitle}
-                    </span>
-                  </>
-                ) : (
-                  <span className="font-medium text-zinc-100 truncate">{activeSession.title}</span>
-                )}
-
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setHeaderMenuOpen((v) => !v)}
-                    className="rounded p-1 text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
-                    aria-label="Oturum seçenekleri"
-                  >
-                    <MoreHorizontal className="h-3.5 w-3.5" />
-                  </button>
-                  {headerMenuOpen && (
-                    <>
-                      <div className="fixed inset-0 z-30" onClick={() => setHeaderMenuOpen(false)} aria-hidden="true" />
-                      <div
-                        className="absolute right-0 sm:left-0 sm:right-auto top-full z-40 mt-1 w-44 max-w-[calc(100vw-24px)] rounded-lg border p-1 shadow-xl"
-                        style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHeaderMenuOpen(false);
-                            setSessions((prev) => prev.filter((s) => s.id !== activeSession.id));
-                            navigateToSession(null);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-rose-400 hover:bg-rose-500/10"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Oturumu sil</span>
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Top Right Controls & Active Model Pill */}
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            {selectedModel && (
-              <button
-                type="button"
-                onClick={() => setOpenModelSelectorSignal((s) => s + 1)}
-                className="hidden sm:flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.06] transition-all"
-                style={{
-                  backgroundColor: 'var(--oc-bg-elevated)',
-                  borderColor: 'var(--oc-border-strong)',
+                onClick={() => {
+                  if (window.innerWidth < 768) {
+                    setSidebarMobileOpen(true);
+                  } else if (preferences.layoutStyle === 'tabs') {
+                    setPreferences((prev) => ({ ...prev, layoutStyle: 'sidebar' }));
+                    setSidebarDesktopOpen(true);
+                  } else {
+                    setSidebarDesktopOpen((v) => !v);
+                  }
                 }}
-                title="Aktif modeli değiştir"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.07] transition-colors"
+                aria-label="Sol menüyü aç"
               >
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="truncate max-w-[120px] font-mono">{selectedModel.name}</span>
-                <span className="text-[10px] text-zinc-500">({selectedModel.providerName})</span>
+                <Menu className="h-[18px] w-[18px]" />
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setWorkspaceDrawerTab('files');
-                setWorkspaceDrawerOpen((v) => !v);
-              }}
-              className="flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 transition-colors"
-              title="Çalışma alanı dosyaları"
-              aria-label="Çalışma alanı dosyaları"
-            >
-              <FolderCode className="h-4 w-4" />
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (inspectedSubAgent) {
+                    setInspectedSubAgentId(null);
+                  } else {
+                    setIsFirstLaunchFolderPrompt(false);
+                    setFolderModalOpen(true);
+                  }
+                }}
+                className="truncate text-left text-[14px] font-medium text-zinc-100 hover:text-white transition-colors whitespace-nowrap min-w-0"
+                title={
+                  activeSession
+                    ? activeSession.title
+                    : deviceFolderState.connected
+                      ? deviceFolderState.folderName
+                      : 'Çalışma klasörü seç'
+                }
+              >
+                {inspectedSubAgent
+                  ? inspectedSubAgent.agentName
+                  : activeSession
+                    ? activeSession.title
+                    : deviceFolderState.connected
+                      ? deviceFolderState.folderName
+                      : workspaceInfo.name}
+              </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={handleOpenOrchestratorStudio}
-              className="flex h-8 sm:h-7 items-center gap-1 rounded-md px-1.5 sm:px-2 text-emerald-400 hover:bg-emerald-500/10 hover:text-emerald-300 transition-colors shrink-0"
-              title="Orkestratör & İşçi Görev Dağıtım Merkezi"
-              aria-label="Orkestratör Stüdyo"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span className="hidden xl:inline text-[11px] font-medium">Orkestratör</span>
-            </button>
+            {/* Right: Single Unified ⊞ Araçlar Button & 2-Column Grid Popover */}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setToolsMenuOpen((v) => !v)}
+                aria-expanded={toolsMenuOpen}
+                aria-label="Araçlar menüsü"
+                className="flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-medium text-zinc-200 hover:bg-white/[0.08] transition-colors whitespace-nowrap"
+                style={{
+                  backgroundColor: toolsMenuOpen ? 'rgba(255,255,255,0.1)' : '#141417',
+                  borderColor: '#26262A',
+                }}
+              >
+                <LayoutGrid className="h-4 w-4 text-zinc-300 shrink-0" />
+                <span>Araçlar</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setUsbModalOpen(true)}
-              className="flex h-8 sm:h-7 items-center gap-1 rounded-md px-1.5 sm:px-2 text-cyan-400 hover:bg-cyan-500/10 hover:text-cyan-300 transition-colors shrink-0"
-              title="USB Cihazı Bağla (Arduino, ESP32, Seri Port)"
-              aria-label="USB Cihazı Bağla"
-            >
-              <Usb className="h-4 w-4" />
-              <span className="hidden lg:inline text-[11px] font-medium">USB Cihazı Bağla</span>
-            </button>
+              {toolsMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setToolsMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div
+                    role="menu"
+                    aria-label="Araçlar"
+                    className="absolute right-0 top-full z-40 mt-2 w-[308px] max-w-[calc(100vw-24px)] rounded-[16px] border p-2.5 shadow-2xl animate-fadeIn"
+                    style={{ backgroundColor: '#111113', borderColor: '#27272A' }}
+                  >
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          handleOpenOrchestratorStudio();
+                        }}
+                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+                      >
+                        <Bot className="h-4 w-4 text-violet-400" />
+                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
+                          Orkestratör Studio
+                        </span>
+                      </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setWorkspaceDrawerTab('terminal');
-                setWorkspaceDrawerOpen(true);
-              }}
-              className="flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 transition-colors"
-              title="Terminal"
-              aria-label="Terminali aç"
-            >
-              <Terminal className="h-4 w-4" />
-            </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setWorkspaceDrawerTab('terminal');
+                          setWorkspaceDrawerOpen(true);
+                        }}
+                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+                      >
+                        <Terminal className="h-4 w-4 text-emerald-400" />
+                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
+                          Terminal & Ubuntu
+                        </span>
+                      </button>
 
-            <button
-              type="button"
-              onClick={() => setWorkspaceDrawerOpen((v) => !v)}
-              className="hidden sm:flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 transition-colors"
-              title="Yan paneli aç/kapat"
-              aria-label="Yan paneli aç veya kapat"
-            >
-              <PanelRight className="h-4 w-4" />
-            </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setWorkspaceDrawerTab('diff');
+                          setWorkspaceDrawerOpen(true);
+                        }}
+                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+                      >
+                        <FileCode2 className="h-4 w-4 text-sky-400" />
+                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
+                          Kod Farkları (Diff)
+                        </span>
+                      </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsInitialTab('preferences');
-                setSettingsOpen(true);
-              }}
-              className="flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200 transition-colors"
-              title="Ayarlar"
-              aria-label="Ayarlar"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
-          </div>
-        </header>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setUsbModalOpen(true);
+                        }}
+                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+                      >
+                        <Usb className="h-4 w-4 text-cyan-400" />
+                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
+                          USB Cihazları
+                        </span>
+                      </button>
 
-        {/* Main Viewport: Welcome Empty State OR Active Session Stream */}
-        {!activeSession ? (
-          <main className="flex flex-1 flex-col items-center overflow-y-auto py-6 sm:py-10">
-            <div className="my-auto flex w-full flex-col items-center">
-              <div className="mb-5 flex flex-col items-center">
-                <OpenCodeLogo size="md" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setSettingsInitialTab('extensions');
+                          setSettingsOpen(true);
+                        }}
+                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+                      >
+                        <Puzzle className="h-4 w-4 text-amber-400" />
+                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
+                          GitHub & Eklentiler
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setOpenSkillsSheetSignal((n) => n + 1);
+                        }}
+                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+                      >
+                        <Sparkles className="h-4 w-4 text-pink-400" />
+                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
+                          Yetenekler (Skills)
+                        </span>
+                      </button>
+                    </div>
+
+                    <div
+                      className="mt-2 flex items-center justify-between gap-2 border-t pt-2 px-1"
+                      style={{ borderColor: '#27272A' }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setIsFirstLaunchFolderPrompt(false);
+                          setFolderModalOpen(true);
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>Klasör Seç</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToolsMenuOpen(false);
+                          setSettingsInitialTab('preferences');
+                          setSettingsOpen(true);
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
+                      >
+                        <Settings className="h-3.5 w-3.5" />
+                        <span>Ayarlar</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </header>
+
+          {/* Main Viewport: Welcome Empty State OR Active Session Stream */}
+          {!activeSession ? (
+            <main className="flex flex-1 flex-col items-center overflow-y-auto pt-14 pb-6 sm:pb-10">
+              <div className="my-auto flex w-full flex-col items-center">
+                <div className="mb-6 flex flex-col items-center">
+                  <OpenCodeLogo size="md" />
+                </div>
+
+                <PromptBox
+                  input={input}
+                  onInputChange={setInput}
+                  onSubmit={() => handleSubmitPrompt()}
+                  onStop={handleStopStreaming}
+                  isStreaming={false}
+                  mode={mode}
+                  onModeChange={setMode}
+                  models={models}
+                  recentModelKeys={recentModelKeys}
+                  selectedModel={selectedModel}
+                  onSelectModel={handleSelectModel}
+                  reasoningEffort={reasoningEffort}
+                  onReasoningEffortChange={setReasoningEffort}
+                  connectedProviders={connectedProviders}
+                  files={virtualFiles}
+                  terminalEntries={terminalEntries}
+                  attachments={attachments}
+                  onAddAttachment={(item) => setAttachments((prev) => [...prev, item])}
+                  onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+                  onSlashAction={handleSlashAction}
+                  onOpenProvidersSettings={openProvidersSettings}
+                  isWelcomeScreen
+                  language={preferences.language}
+                  spellCheck={preferences.spellCheck}
+                  openModelSelectorSignal={openModelSelectorSignal}
+                  openSkillsSheetSignal={openSkillsSheetSignal}
+                  onOpenOrchestratorStudio={handleOpenOrchestratorStudio}
+                  activeOrchestratorWorkerCount={activeOrchestratorWorkerCount}
+                />
               </div>
+            </main>
+          ) : (
+            <>
+              <main
+                ref={streamScrollRef}
+                onScroll={handleStreamScroll}
+                className="flex-1 overflow-y-auto pt-12"
+              >
+                <SessionStream
+                  messages={activeSession.messages}
+                  inspectedSubAgent={inspectedSubAgent}
+                  onInspectSubAgent={(subId) => setInspectedSubAgentId(subId)}
+                  onOpenProvidersSettings={openProvidersSettings}
+                  models={models}
+                  onResolveModelSwitch={handleResolveModelSwitch}
+                  onChangeSubAgentConfig={handleChangeSubAgentConfig}
+                  compactMode={preferences.compactMode}
+                  showTimestamps={preferences.showTimestamps}
+                  codeModeTimeline={preferences.experimentalCodeModeTimeline}
+                />
+              </main>
 
               <PromptBox
                 input={input}
                 onInputChange={setInput}
-                onSubmit={handleSubmitPrompt}
+                onSubmit={() => handleSubmitPrompt()}
                 onStop={handleStopStreaming}
-                isStreaming={false}
+                isStreaming={Boolean(activeSession.isRunning)}
                 mode={mode}
                 onModeChange={setMode}
                 models={models}
@@ -1608,101 +1728,24 @@ export default function App() {
                 onReasoningEffortChange={setReasoningEffort}
                 connectedProviders={connectedProviders}
                 files={virtualFiles}
-                workspaceName={workspaceInfo.name}
-                workspacePath={workspaceInfo.path}
+                terminalEntries={terminalEntries}
                 attachments={attachments}
                 onAddAttachment={(item) => setAttachments((prev) => [...prev, item])}
                 onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
                 onSlashAction={handleSlashAction}
                 onOpenProvidersSettings={openProvidersSettings}
-                onOpenWorkspaceDrawer={() => {
-                  setWorkspaceDrawerTab('files');
-                  setWorkspaceDrawerOpen(true);
-                }}
-                isWelcomeScreen
+                inspectedSubAgent={inspectedSubAgent}
+                onReturnToParentSession={() => setInspectedSubAgentId(null)}
                 language={preferences.language}
                 spellCheck={preferences.spellCheck}
                 openModelSelectorSignal={openModelSelectorSignal}
+                openSkillsSheetSignal={openSkillsSheetSignal}
                 onOpenOrchestratorStudio={handleOpenOrchestratorStudio}
+                activeOrchestratorWorkerCount={activeOrchestratorWorkerCount}
               />
-            </div>
-          </main>
-        ) : (
-          <>
-            <main ref={streamScrollRef} className="flex-1 overflow-y-auto">
-              <SessionStream
-                messages={activeSession.messages}
-                inspectedSubAgent={inspectedSubAgent}
-                onInspectSubAgent={(subId) => setInspectedSubAgentId(subId)}
-                onOpenProvidersSettings={openProvidersSettings}
-                models={models}
-                onResolveModelSwitch={handleResolveModelSwitch}
-                onChangeSubAgentConfig={handleChangeSubAgentConfig}
-                compactMode={preferences.compactMode}
-                showTimestamps={preferences.showTimestamps}
-              />
-            </main>
-
-            <PromptBox
-              input={input}
-              onInputChange={setInput}
-              onSubmit={() => handleSubmitPrompt()}
-              onStop={handleStopStreaming}
-              isStreaming={Boolean(activeSession.isRunning)}
-              mode={mode}
-              onModeChange={setMode}
-              models={models}
-              recentModelKeys={recentModelKeys}
-              selectedModel={selectedModel}
-              onSelectModel={handleSelectModel}
-              reasoningEffort={reasoningEffort}
-              onReasoningEffortChange={setReasoningEffort}
-              connectedProviders={connectedProviders}
-              files={virtualFiles}
-              workspaceName={workspaceInfo.name}
-              workspacePath={workspaceInfo.path}
-              attachments={attachments}
-              onAddAttachment={(item) => setAttachments((prev) => [...prev, item])}
-              onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
-              onSlashAction={handleSlashAction}
-              onOpenProvidersSettings={openProvidersSettings}
-              onOpenWorkspaceDrawer={() => {
-                setWorkspaceDrawerTab('files');
-                setWorkspaceDrawerOpen(true);
-              }}
-              activeSubAgents={activeSubAgents}
-              onInspectSubAgent={(subId) => setInspectedSubAgentId(subId)}
-              inspectedSubAgent={inspectedSubAgent}
-              onReturnToParentSession={() => setInspectedSubAgentId(null)}
-              telemetryLine={
-                selectedModel
-                  ? {
-                      modelName: selectedModel.name,
-                      durationSec:
-                        latestAssistantMsg?.modelId === selectedModel.id
-                          ? latestAssistantMsg.durationSec
-                          : undefined,
-                      tokensPerSec:
-                        latestAssistantMsg?.modelId === selectedModel.id
-                          ? latestAssistantMsg.tokensPerSec
-                          : undefined,
-                    }
-                  : latestAssistantMsg?.modelName
-                    ? {
-                        modelName: latestAssistantMsg.modelName,
-                        durationSec: latestAssistantMsg.durationSec,
-                        tokensPerSec: latestAssistantMsg.tokensPerSec,
-                        statusLabel: latestAssistantMsg.statusLabel,
-                      }
-                    : null
-              }
-              language={preferences.language}
-              spellCheck={preferences.spellCheck}
-              openModelSelectorSignal={openModelSelectorSignal}
-              onOpenOrchestratorStudio={handleOpenOrchestratorStudio}
-            />
-          </>
-        )}
+            </>
+          )}
+        </div>
       </div>
 
       {/* Right Workspace Code & Terminal Drawer */}
@@ -1712,6 +1755,7 @@ export default function App() {
         activeTab={workspaceDrawerTab}
         onTabChange={setWorkspaceDrawerTab}
         files={virtualFiles}
+        diffItems={sessionDiffItems}
         onSaveFile={(path, content) => {
           setVirtualFiles((prev) => vfsWriteFile(prev, path, content).files);
           if (isDeviceFolderWritable()) {
@@ -1786,9 +1830,14 @@ export default function App() {
         workspacePath={workspaceInfo.path}
         onUpdateWorkspace={(name, path) => setWorkspaceInfo({ name, path })}
         onResetVirtualFiles={() => setVirtualFiles(INITIAL_VIRTUAL_FILES)}
+        integrations={installedIntegrations}
+        onChangeIntegrations={setInstalledIntegrations}
+        projectMemoryMarkdown={projectMemoryMarkdown}
+        onChangeProjectMemory={setProjectMemoryMarkdown}
         onResetAllData={() => {
-          Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
-          localStorage.removeItem('opencode_models_v2');
+          Object.values(STORAGE_KEYS).forEach((k) => removePersistentItem(k));
+          removePersistentItem('opencode_models_v2');
+          clearPersistentPrefs();
           setPreferences(DEFAULT_PREFERENCES);
           setConnectedProviders({});
           setDisabledModelKeys([]);
@@ -1801,6 +1850,10 @@ export default function App() {
           setTerminalEntries([]);
           setActiveSessionId(null);
           setInspectedSubAgentId(null);
+          setAutoRouterEnabled(true);
+          setOrchestratorWorkers(createDefaultOrchestratorWorkers(null));
+          setInstalledIntegrations(buildInitialInstalledIntegrations());
+          setProjectMemoryMarkdown(DEFAULT_PROJECT_MEMORY_MD);
           setSettingsOpen(false);
         }}
       />
@@ -1849,22 +1902,23 @@ export default function App() {
         }}
       />
 
-      {/* Full-Screen Orchestrator & Worker Studio */}
+      {/* Full-Screen Orchestrator & Worker Setup Studio */}
       <OrchestratorStudio
         isOpen={orchestratorStudioOpen}
         onClose={() => setOrchestratorStudioOpen(false)}
         mainModel={selectedModel}
-        onSelectMainModel={handleSelectModel}
         mainEffort={reasoningEffort}
-        onMainEffortChange={setReasoningEffort}
         models={models}
         connectedProviders={connectedProviders}
         workers={orchestratorWorkers}
-        onWorkersChange={setOrchestratorWorkers}
         autoRouterEnabled={autoRouterEnabled}
-        onAutoRouterToggle={setAutoRouterEnabled}
-        onRun={handleRunOrchestratorStudio}
-        isRunning={Boolean(activeSession?.isRunning)}
+        installedIntegrations={installedIntegrations}
+        onOpenPluginsHub={() => {
+          setOrchestratorStudioOpen(false);
+          setSettingsInitialTab('extensions');
+          setSettingsOpen(true);
+        }}
+        onSaveConfig={handleSaveOrchestratorConfig}
       />
 
       {/* Background Tasks Overview Popover Modal */}
