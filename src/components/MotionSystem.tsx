@@ -42,7 +42,7 @@ export const AnimatedSheet: React.FC<BaseMotionProps> = ({
   children,
   className = '',
   backdropClassName = 'bg-black/70',
-  containerClassName = 'items-end justify-center',
+  containerClassName = 'items-end w-full justify-center',
   style,
   ariaLabel,
   ariaLabelledBy,

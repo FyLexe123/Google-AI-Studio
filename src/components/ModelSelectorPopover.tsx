@@ -313,9 +313,10 @@ export const ModelSelectorPopover: React.FC<ModelSelectorPopoverProps> = ({
       onClose={onClose}
       ariaLabel="Ajan modu ve model seçici"
       backdropClassName="bg-black/65"
-      className="oc-liquid-glass flex w-full max-w-[600px] flex-col overflow-hidden rounded-t-[20px] border text-zinc-100"
+      className="oc-liquid-glass flex w-full max-w-lg flex-col overflow-hidden rounded-t-[22px] border text-zinc-100 shadow-2xl mx-auto"
       style={{
-        maxHeight: '65dvh',
+        maxHeight: '50dvh',
+        height: '50dvh',
         paddingBottom: 'env(safe-area-inset-bottom)',
       }}
     >
