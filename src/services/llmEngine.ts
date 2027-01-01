@@ -609,16 +609,8 @@ async function callLocalBridgeTool(
 
 function shouldUseProxy(rawUrl: string): boolean {
   try {
-    if (
-      typeof window !== 'undefined' &&
-      (window.location.hostname === 'appassets.androidplatform.net' ||
-        window.location.protocol === 'file:')
-    ) {
-      return false;
-    }
     const parsed = new URL(rawUrl);
     const host = parsed.hostname.toLowerCase();
-    // Local user-device endpoints (e.g. Ollama on 127.0.0.1:11434) must be hit directly from browser
     if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
       return false;
     }
