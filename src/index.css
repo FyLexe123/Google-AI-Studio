@@ -185,6 +185,27 @@ body {
   background-color: var(--oc-bg-canvas);
   color: var(--oc-text-primary);
   overflow: hidden;
+  max-width: 100vw;
+  box-sizing: border-box;
+}
+
+/* Safe area & mobile overflow protection for all popovers, drawers, and bottom sheets */
+.max-w-md, .max-w-lg, .max-w-xl, .max-w-2xl, .max-w-3xl, .max-w-4xl {
+  max-width: calc(100vw - 24px) !important;
+  box-sizing: border-box !important;
+  overflow-x: hidden !important;
+}
+
+@media (max-width: 768px) {
+  /* Fix header safe area on mobile devices */
+  header, [class*="sticky top-0"] {
+    padding-top: env(safe-area-inset-top, 24px);
+  }
+  
+  /* Fix bottom prompt input safe area */
+  footer, [class*="absolute bottom-0"], [class*="sticky bottom-0"] {
+    padding-bottom: max(12px, env(safe-area-inset-bottom, 16px));
+  }
 }
 
 code, pre, .font-mono {
