@@ -607,6 +607,200 @@ async function callLocalBridgeTool(
   return { ok: json.ok !== false, output: json.output ?? json.error ?? '' };
 }
 
+interface ActiveAndroidHttpRequest {
+  onHeader: (status: number, statusText: string, headers: Headers) => void;
+  onChunk: (chunk: Uint8Array) => void;
+  onDone: () => void;
+  onError: (err: Error) => void;
+}
+
+const activeAndroidHttpRequests = new Map<string, ActiveAndroidHttpRequest>();
+
+function ensureAndroidHttpHandlers(): void {
+  if (typeof window === 'undefined' || window.__androidHttpInitialized) return;
+  window.__androidHttpInitialized = true;
+
+  window.__onAndroidHttpHeader = (reqId: string, status: number, statusText: string, headersJson: string) => {
+    const handler = activeAndroidHttpRequests.get(reqId);
+    if (!handler) return;
+    let headers: Headers;
+    try {
+      const parsed = JSON.parse(headersJson || '{}') as Record<string, string>;
+      headers = new Headers(parsed);
+    } catch {
+      headers = new Headers();
+    }
+    handler.onHeader(status, statusText, headers);
+  };
+
+  window.__onAndroidHttpChunk = (reqId: string, base64Chunk: string) => {
+    const handler = activeAndroidHttpRequests.get(reqId);
+    if (!handler) return;
+    try {
+      const binary = atob(base64Chunk);
+      const len = binary.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      handler.onChunk(bytes);
+    } catch (e) {
+      handler.onError(e instanceof Error ? e : new Error(String(e)));
+    }
+  };
+
+  window.__onAndroidHttpDone = (reqId: string) => {
+    const handler = activeAndroidHttpRequests.get(reqId);
+    if (!handler) return;
+    activeAndroidHttpRequests.delete(reqId);
+    handler.onDone();
+  };
+
+  window.__onAndroidHttpError = (reqId: string, errorMsg: string) => {
+    const handler = activeAndroidHttpRequests.get(reqId);
+    if (!handler) return;
+    activeAndroidHttpRequests.delete(reqId);
+    handler.onError(new Error(errorMsg));
+  };
+}
+
+function nativeAndroidStreamFetch(
+  url: string,
+  options: { method?: string; headers?: Record<string, string>; body?: unknown; signal?: AbortSignal } = {}
+): Promise<Response> {
+  ensureAndroidHttpHandlers();
+
+  return new Promise<Response>((resolve, reject) => {
+    const reqId = 'req_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    let resolved = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+    const cleanup = () => {
+      activeAndroidHttpRequests.delete(reqId);
+      if (options.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      try {
+        window.AndroidWeb?.cancelHttpStream?.(reqId);
+      } catch {
+        // ignore
+      }
+      cleanup();
+      if (!resolved) {
+        reject(new DOMException('The user aborted a request.', 'AbortError'));
+      } else if (streamController) {
+        try {
+          streamController.error(new DOMException('The user aborted a request.', 'AbortError'));
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    if (options.signal?.aborted) {
+      reject(new DOMException('The user aborted a request.', 'AbortError'));
+      return;
+    }
+
+    if (options.signal) {
+      options.signal.addEventListener('abort', onAbort);
+    }
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+      cancel() {
+        try {
+          window.AndroidWeb?.cancelHttpStream?.(reqId);
+        } catch {
+          // ignore
+        }
+        cleanup();
+      },
+    });
+
+    activeAndroidHttpRequests.set(reqId, {
+      onHeader: (status, statusText, headers) => {
+        resolved = true;
+        resolve(
+          new Response(stream, {
+            status,
+            statusText,
+            headers,
+          })
+        );
+      },
+      onChunk: (chunk) => {
+        if (streamController) {
+          try {
+            streamController.enqueue(chunk);
+          } catch {
+            // stream could already be closed
+          }
+        }
+      },
+      onDone: () => {
+        cleanup();
+        if (streamController) {
+          try {
+            streamController.close();
+          } catch {
+            // ignore
+          }
+        }
+      },
+      onError: (err) => {
+        cleanup();
+        if (!resolved) {
+          reject(err);
+        } else if (streamController) {
+          try {
+            streamController.error(err);
+          } catch {
+            // ignore
+          }
+        }
+      },
+    });
+
+    const method = (options.method || 'GET').toUpperCase();
+    const bodyStr =
+      method !== 'GET' && method !== 'HEAD' && options.body !== undefined
+        ? typeof options.body === 'string'
+          ? options.body
+          : JSON.stringify(options.body)
+        : null;
+
+    const reqPayload = JSON.stringify({
+      url,
+      method,
+      headers: options.headers || {},
+      body: bodyStr,
+      timeoutMs: 60000,
+    });
+
+    try {
+      const started = window.AndroidWeb?.startHttpStream?.(reqId, reqPayload);
+      if (!started) {
+        cleanup();
+        reject(new Error('Android yerel ağ akışı başlatılamadı.'));
+      }
+    } catch (e) {
+      cleanup();
+      reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  });
+}
+
+function isAndroidApkEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.AndroidWeb) || window.location.hostname === 'appassets.androidplatform.net';
+}
+
 function shouldUseProxy(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -625,6 +819,61 @@ async function proxyFetch(
   options: { method?: string; headers?: Record<string, string>; body?: unknown; signal?: AbortSignal } = {}
 ): Promise<Response> {
   const method = (options.method || 'GET').toUpperCase();
+
+  // 1. Android Native Streaming Bridge (zero CORS, direct HttpURLConnection, SSE streaming)
+  if (typeof window !== 'undefined' && window.AndroidWeb && typeof window.AndroidWeb.startHttpStream === 'function') {
+    return nativeAndroidStreamFetch(url, options);
+  }
+
+  // 2. Android fast sync bridge fallback (if startHttpStream unavailable)
+  if (typeof window !== 'undefined' && window.AndroidWeb && typeof window.AndroidWeb.httpRequestSync === 'function') {
+    const bodyStr =
+      method !== 'GET' && method !== 'HEAD' && options.body !== undefined
+        ? typeof options.body === 'string'
+          ? options.body
+          : JSON.stringify(options.body)
+        : null;
+    const reqPayload = JSON.stringify({
+      url,
+      method,
+      headers: options.headers || {},
+      body: bodyStr,
+      timeoutMs: 30000,
+    });
+    const raw = window.AndroidWeb.httpRequestSync(reqPayload);
+    const parsed = JSON.parse(raw) as {
+      ok?: boolean;
+      status?: number;
+      statusText?: string;
+      headers?: Record<string, string>;
+      body?: string;
+      error?: string;
+    };
+    if (!parsed.ok) {
+      throw new Error(parsed.error || 'Ağ bağlantı hatası');
+    }
+    return new Response(parsed.body || '', {
+      status: parsed.status || 200,
+      statusText: parsed.statusText || 'OK',
+      headers: new Headers(parsed.headers || {}),
+    });
+  }
+
+  // 3. If running inside Android APK (appassets.androidplatform.net) without native bridge,
+  // do NOT call /api/proxy because /api/proxy does not exist on appassets and returns HTTP 404!
+  if (isAndroidApkEnvironment()) {
+    const fetchOpts: RequestInit = {
+      method,
+      headers: options.headers,
+      signal: options.signal,
+    };
+    if (method !== 'GET' && method !== 'HEAD' && options.body !== undefined) {
+      fetchOpts.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+    }
+    return fetch(url, fetchOpts);
+  }
+
+  // 4. Web Dev Server (Node.js/Vite on localhost:3000)
   if (!shouldUseProxy(url) || typeof window === 'undefined') {
     const fetchOpts: RequestInit = {
       method,

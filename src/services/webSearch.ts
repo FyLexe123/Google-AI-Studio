@@ -44,11 +44,19 @@ export interface AndroidWebBridge {
   githubDeviceStart?: (clientId: string, scope: string) => string;
   githubDevicePoll?: (clientId: string, deviceCode: string) => string;
   githubFetchUserRepos?: (accessToken: string) => string;
+  startHttpStream?: (requestId: string, requestJson: string) => boolean;
+  cancelHttpStream?: (requestId: string) => boolean;
+  httpRequestSync?: (requestJson: string) => string;
 }
 
 declare global {
   interface Window {
     AndroidWeb?: AndroidWebBridge;
+    __androidHttpInitialized?: boolean;
+    __onAndroidHttpHeader?: (requestId: string, status: number, statusText: string, headersJson: string) => void;
+    __onAndroidHttpChunk?: (requestId: string, base64Chunk: string) => void;
+    __onAndroidHttpDone?: (requestId: string) => void;
+    __onAndroidHttpError?: (requestId: string, errorMsg: string) => void;
   }
 }
 

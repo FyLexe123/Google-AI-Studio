@@ -34,6 +34,9 @@ import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import android.util.Base64
 
 class MainActivity : AppCompatActivity() {
 
@@ -1183,6 +1186,192 @@ class MainActivity : AppCompatActivity() {
                     .toString()
             } catch (e: Exception) {
                 out.put("ok", false).put("error", e.message ?: "GitHub repoları alınamadı.").toString()
+            }
+        }
+
+        private val httpExecutor = Executors.newCachedThreadPool()
+        private val activeHttpConnections = ConcurrentHashMap<String, HttpURLConnection>()
+
+        @JavascriptInterface
+        fun startHttpStream(requestId: String, reqJson: String): Boolean {
+            val reqId = requestId.trim()
+            if (reqId.isEmpty()) return false
+            httpExecutor.submit {
+                var conn: HttpURLConnection? = null
+                try {
+                    val req = JSONObject(reqJson)
+                    val urlStr = req.getString("url").trim()
+                    val url = URL(urlStr)
+                    val proto = url.protocol.lowercase()
+                    if (proto != "https" && proto != "http") {
+                        throw IllegalArgumentException("Sadece http veya https adresleri desteklenir.")
+                    }
+
+                    val method = req.optString("method", "GET").uppercase()
+                    val headersObj = req.optJSONObject("headers")
+                    val bodyStr = if (req.has("body") && !req.isNull("body")) req.getString("body") else null
+                    val timeoutMs = req.optInt("timeoutMs", 60000).coerceIn(5000, 300000)
+
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = method
+                        connectTimeout = timeoutMs
+                        readTimeout = timeoutMs
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "OpenCodeMobileAgent/1.0")
+                        if (headersObj != null) {
+                            val keys = headersObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val v = headersObj.optString(k, "")
+                                if (k.isNotEmpty() && v.isNotEmpty()) {
+                                    setRequestProperty(k, v)
+                                }
+                            }
+                        }
+                        if (method != "GET" && method != "HEAD" && bodyStr != null) {
+                            doOutput = true
+                            outputStream.use { os ->
+                                os.write(bodyStr.toByteArray(StandardCharsets.UTF_8))
+                                os.flush()
+                            }
+                        }
+                    }
+
+                    activeHttpConnections[reqId] = conn
+                    val code = conn.responseCode
+                    val statusText = conn.responseMessage ?: ""
+                    val headersMap = JSONObject()
+                    for ((headerName, headerValues) in conn.headerFields) {
+                        if (headerName != null && headerValues.isNotEmpty()) {
+                            headersMap.put(headerName.lowercase(), headerValues.joinToString(", "))
+                        }
+                    }
+
+                    val safeHeadersJson = headersMap.toString()
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.__onAndroidHttpHeader && window.__onAndroidHttpHeader(${JSONObject.quote(reqId)}, $code, ${JSONObject.quote(statusText)}, ${JSONObject.quote(safeHeadersJson)});",
+                            null
+                        )
+                    }
+
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    if (stream != null) {
+                        val buffer = ByteArray(8192)
+                        var read: Int
+                        while (stream.read(buffer).also { read = it } != -1) {
+                            if (!activeHttpConnections.containsKey(reqId)) break
+                            val base64Chunk = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
+                            runOnUiThread {
+                                webView.evaluateJavascript(
+                                    "window.__onAndroidHttpChunk && window.__onAndroidHttpChunk(${JSONObject.quote(reqId)}, ${JSONObject.quote(base64Chunk)});",
+                                    null
+                                )
+                            }
+                        }
+                        try { stream.close() } catch (_: Exception) {}
+                    }
+
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.__onAndroidHttpDone && window.__onAndroidHttpDone(${JSONObject.quote(reqId)});",
+                            null
+                        )
+                    }
+                } catch (e: Exception) {
+                    val errMsg = e.message ?: "Ağ bağlantı hatası"
+                    runOnUiThread {
+                        webView.evaluateJavascript(
+                            "window.__onAndroidHttpError && window.__onAndroidHttpError(${JSONObject.quote(reqId)}, ${JSONObject.quote(errMsg)});",
+                            null
+                        )
+                    }
+                } finally {
+                    val removed = activeHttpConnections.remove(reqId)
+                    try { removed?.disconnect() } catch (_: Exception) {}
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun cancelHttpStream(requestId: String): Boolean {
+            val reqId = requestId.trim()
+            val conn = activeHttpConnections.remove(reqId) ?: return false
+            try {
+                httpExecutor.submit {
+                    try { conn.disconnect() } catch (_: Exception) {}
+                }
+                return true
+            } catch (_: Exception) {
+                return false
+            }
+        }
+
+        @JavascriptInterface
+        fun httpRequestSync(reqJson: String): String {
+            val out = JSONObject()
+            return try {
+                val req = JSONObject(reqJson)
+                val urlStr = req.getString("url").trim()
+                val url = URL(urlStr)
+                val proto = url.protocol.lowercase()
+                if (proto != "https" && proto != "http") {
+                    return out.put("ok", false).put("error", "Sadece http veya https adresleri desteklenir.").toString()
+                }
+
+                val method = req.optString("method", "GET").uppercase()
+                val headersObj = req.optJSONObject("headers")
+                val bodyStr = if (req.has("body") && !req.isNull("body")) req.getString("body") else null
+                val timeoutMs = req.optInt("timeoutMs", 25000).coerceIn(5000, 120000)
+
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "OpenCodeMobileAgent/1.0")
+                    if (headersObj != null) {
+                        val keys = headersObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = headersObj.optString(k, "")
+                            if (k.isNotEmpty() && v.isNotEmpty()) {
+                                setRequestProperty(k, v)
+                            }
+                        }
+                    }
+                    if (method != "GET" && method != "HEAD" && bodyStr != null) {
+                        doOutput = true
+                        outputStream.use { os ->
+                            os.write(bodyStr.toByteArray(StandardCharsets.UTF_8))
+                            os.flush()
+                        }
+                    }
+                }
+
+                try {
+                    val code = conn.responseCode
+                    val statusText = conn.responseMessage ?: ""
+                    val headersMap = JSONObject()
+                    for ((headerName, headerValues) in conn.headerFields) {
+                        if (headerName != null && headerValues.isNotEmpty()) {
+                            headersMap.put(headerName.lowercase(), headerValues.joinToString(", "))
+                        }
+                    }
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+                    out.put("ok", true)
+                        .put("status", code)
+                        .put("statusText", statusText)
+                        .put("headers", headersMap)
+                        .put("body", body)
+                        .toString()
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                out.put("ok", false).put("error", e.message ?: "Ağ isteği hatası").toString()
             }
         }
     }
