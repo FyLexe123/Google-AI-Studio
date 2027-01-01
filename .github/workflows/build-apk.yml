@@ -66,10 +66,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Gradle 9.6.0
+      - name: Setup latest Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '9.6.0'
+          gradle-version: 'current'
 
       - name: Accept Android SDK licenses and verify API 35
         run: |
