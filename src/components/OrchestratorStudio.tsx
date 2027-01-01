@@ -423,6 +423,46 @@ export const OrchestratorStudio: React.FC<OrchestratorStudioProps> = ({
                     </span>
                   </div>
 
+                  {/* Yetki ve Erişim Seçenekleri (Özelleştirilebilir) */}
+                  <div className="space-y-1.5 pt-1.5 border-t border-zinc-800/80">
+                    <div className="text-[11px] font-medium text-zinc-300">Özel Yetkiler ve Araçlar:</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px]">
+                      {[
+                        { id: 'read_file', label: 'Dosya Oku' },
+                        { id: 'write_file', label: 'Dosya Yaz' },
+                        { id: 'apply_diff', label: 'Diff Uygula' },
+                        { id: 'delete_file', label: 'Dosya Sil' },
+                        { id: 'search_files', label: 'Dosya Ara' },
+                        { id: 'run_terminal', label: 'Terminal / Build' },
+                        { id: 'web_search', label: 'Web Arama' },
+                        { id: 'listUsbDevices', label: 'USB Aygıt' },
+                      ].map((toolOpt) => {
+                        const allowed = worker.allowedTools?.includes(toolOpt.id) ?? false;
+                        return (
+                          <label
+                            key={toolOpt.id}
+                            className="flex items-center gap-1.5 rounded bg-zinc-950 px-2 py-1 text-zinc-300 hover:bg-zinc-900 cursor-pointer select-none border border-zinc-800/60"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={allowed}
+                              onChange={(e) => {
+                                const currentTools = worker.allowedTools ? [...worker.allowedTools] : [];
+                                const nextTools = e.target.checked
+                                  ? Array.from(new Set([...currentTools, toolOpt.id]))
+                                  : currentTools.filter((t) => t !== toolOpt.id);
+                                updateWorker(worker.id, { allowedTools: nextTools });
+                              }}
+                              className="rounded border-zinc-700 bg-zinc-900 text-violet-600 focus:ring-0 h-3.5 w-3.5"
+                            />
+                            <span className="truncate">{toolOpt.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+
                   {extraTools.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-zinc-800/60">
                       <span className="text-[10px] text-emerald-400 font-medium">+MCP:</span>
