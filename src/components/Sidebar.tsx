@@ -16,6 +16,7 @@ import {
   Check,
 } from 'lucide-react';
 import { ChatSession } from '../types/opencode';
+import { AnimatedDrawer } from './MotionSystem';
 
 interface SidebarProps {
   isOpenDesktop: boolean;
@@ -28,7 +29,7 @@ interface SidebarProps {
   onNewSession: () => void;
   onRenameSession: (sessionId: string, newTitle: string) => void;
   onDeleteSession: (sessionId: string) => void;
-  onOpenSettings: (tab?: 'providers' | 'extensions' | 'pairing' | 'preferences') => void;
+  onOpenSettings: (tab?: 'providers' | 'extensions' | 'preferences') => void;
   onOpenBackgroundTasks: () => void;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -294,24 +295,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <>
       {/* Desktop collapsible sidebar */}
       <aside
-        className={`hidden md:block shrink-0 transition-[width] duration-200 overflow-hidden ${
-          isOpenDesktop ? 'w-[260px]' : 'w-0'
+        aria-hidden={!isOpenDesktop}
+        className={`hidden md:block shrink-0 transition-[width] duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden ${
+          isOpenDesktop ? 'w-[260px]' : 'w-0 pointer-events-none'
         }`}
       >
-        {sidebarContent}
+        <div
+          className={`h-full w-[260px] transition-[transform,opacity] duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform ${
+            isOpenDesktop ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-4'
+          }`}
+        >
+          {sidebarContent}
+        </div>
       </aside>
 
       {/* Mobile slide-over drawer */}
-      {isOpenMobile && (
-        <div className="fixed inset-0 z-50 flex md:hidden">
-          <div
-            className="fixed inset-0 bg-black/70 backdrop-blur-xs"
-            onClick={onCloseMobile}
-            aria-hidden="true"
-          />
-          <div className="relative z-10 h-full">{sidebarContent}</div>
-        </div>
-      )}
+      <AnimatedDrawer
+        isOpen={isOpenMobile}
+        onClose={onCloseMobile}
+        side="left"
+        zIndexClass="z-50 md:hidden"
+        backdropClassName="bg-black/70 backdrop-blur-[1px]"
+        ariaLabel="Oturumlar menüsü"
+      >
+        {sidebarContent}
+      </AnimatedDrawer>
     </>
   );
 };

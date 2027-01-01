@@ -24,7 +24,7 @@ import {
   recommendModelForTask,
 } from '../utils/autoRouter';
 import { getIntegrationToolsForPreset } from '../services/integrationsService';
-import { useTransitionModal } from '../utils/useTransitionModal';
+import { AnimatedOverlay, AnimatedPopover } from './MotionSystem';
 
 export interface OrchestratorProfileConfig {
   mainModel: ModelDefinition | null;
@@ -126,7 +126,8 @@ export const OrchestratorStudio: React.FC<OrchestratorStudioProps> = ({
     });
   }, [isOpen, draftAutoRouter, draftMainModel, models, connectedProviders, draftWorkers.length]);
 
-  if (!isOpen) return null;
+  const activeWorkersCount = draftWorkers.filter((w) => w.enabled !== false).length;
+  const mainModelKey = draftMainModel ? getModelKey(draftMainModel) : '';
 
   const updateWorker = (id: string, patch: Partial<OrchestratorWorker>) => {
     setDraftWorkers((prev) => prev.map((w) => (w.id === id ? { ...w, ...patch } : w)));
@@ -156,18 +157,12 @@ export const OrchestratorStudio: React.FC<OrchestratorStudioProps> = ({
     });
   };
 
-  const { mounted, active } = useTransitionModal(isOpen, 220);
-
-  if (!mounted) return null;
-
   return (
-    <div
-      className={`fixed inset-0 z-50 flex flex-col bg-[#09090B] text-zinc-100 overflow-hidden transition-all duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] transform ${
-        active ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-[0.98] translate-y-2 pointer-events-none'
-      }`}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Orkestratör Studio"
+    <AnimatedOverlay
+      isOpen={isOpen}
+      onClose={onClose}
+      className="flex flex-col bg-[#09090B] text-zinc-100"
+      ariaLabel="Orkestratör Studio"
     >
       {/* 1. Sabit Üst Başlık Çubuğu */}
       <header
@@ -456,40 +451,40 @@ export const OrchestratorStudio: React.FC<OrchestratorStudioProps> = ({
                 <span>+ Yeni İşçi Ekle</span>
               </button>
 
-              {presetMenuOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-10"
-                    onClick={() => setPresetMenuOpen(false)}
-                  />
-                  <div className="absolute bottom-full left-0 right-0 mb-2 z-20 rounded-xl border border-zinc-700 bg-[#18181C] p-1.5 shadow-2xl space-y-1">
-                    {WORKER_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => handleAddPresetWorker(preset.id)}
-                        className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-zinc-800 transition-colors"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium text-zinc-100">
-                            {preset.name}
-                          </div>
-                          <div className="truncate text-[10px] text-zinc-400">
-                            {preset.permissionShortLabel}
-                          </div>
-                        </div>
-                        <span className="shrink-0 text-[10px] text-zinc-300 font-mono">
-                          {preset.permissionBadge.split(' ')[0]}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
+              <AnimatedPopover
+                isOpen={presetMenuOpen}
+                onClose={() => setPresetMenuOpen(false)}
+                direction="up"
+                originClassName="origin-bottom"
+                ariaLabel="Yeni işçi ekle menüsü"
+                zIndexClass="z-20"
+                className="oc-liquid-glass absolute bottom-full left-0 right-0 mb-2 rounded-xl border p-1.5 shadow-2xl space-y-1"
+              >
+                {WORKER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => handleAddPresetWorker(preset.id)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-white/[0.08] transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-zinc-100">
+                        {preset.name}
+                      </div>
+                      <div className="truncate text-[10px] text-zinc-400">
+                        {preset.permissionShortLabel}
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-[10px] text-zinc-300 font-mono">
+                      {preset.permissionBadge.split(' ')[0]}
+                    </span>
+                  </button>
+                ))}
+              </AnimatedPopover>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </AnimatedOverlay>
   );
 };

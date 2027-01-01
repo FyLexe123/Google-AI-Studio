@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Bot,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   FileCode2,
   FolderOpen,
+  Globe,
   Layers,
   LayoutGrid,
   LogIn,
@@ -20,28 +23,36 @@ import {
 } from 'lucide-react';
 import {
   AgentMode,
-  AppPreferences,
   AttachmentItem,
   ChatMessage,
   ChatSession,
   ConnectedProviderConfig,
+  FileCheckpoint,
   InstalledIntegration,
   ModelDefinition,
   OrchestratorWorker,
   ReasoningEffort,
   SettingsTabId,
+  SubAgentRun,
   TerminalEntry,
+  TimelineBlock,
+  UserQuestionAnswer,
+  UserQuestionRequest,
   VirtualFile,
 } from './types/opencode';
-import { INITIAL_MODELS_CATALOG, PROVIDERS_CATALOG } from './data/providersAndModels';
-import { DEFAULT_PREFERENCES, INITIAL_VIRTUAL_FILES, SEEDED_SESSIONS } from './data/seedData';
+import {
+  DEFAULT_SHORTCUTS,
+  INITIAL_MODELS_CATALOG,
+  PROVIDERS_CATALOG,
+  matchesShortcut,
+} from './data/providersAndModels';
+import { INITIAL_VIRTUAL_FILES, SEEDED_SESSIONS } from './data/seedData';
 import {
   DEFAULT_PROJECT_MEMORY_MD,
   buildInitialInstalledIntegrations,
 } from './data/pluginsCatalog';
 import {
   findSelectedModel,
-  formatTokenCount,
   getModelKey,
   simulateTerminalCommand,
   vfsWriteFile,
@@ -52,16 +63,29 @@ import {
   removePersistentItem,
   setPersistentItem,
 } from './utils/nativePrefs';
-import { fetchProviderLiveModels, runAgentConversation } from './services/llmEngine';
+import {
+  compactConversationHistory,
+  fetchProviderLiveModels,
+  generateSessionTitle,
+  runAgentConversation,
+} from './services/llmEngine';
 import { sendIntegrationNotification } from './services/integrationsService';
+import { useSettings } from './context/SettingsContext';
+import { notifyUserEvent } from './utils/feedbackNotifier';
 import { Sidebar } from './components/Sidebar';
 import { OpenCodeLogo } from './components/OpenCodeLogo';
 import { PromptBox } from './components/PromptBox';
+import { InteractiveQuestionWizard } from './components/InteractiveQuestionWizard';
 import { SessionStream } from './components/SessionStream';
 import { WorkspaceDrawer } from './components/WorkspaceDrawer';
+import { LivePreviewDrawer } from './components/LivePreviewDrawer';
+import { FileQuickViewerModal } from './components/FileQuickViewerModal';
+import { ContextPanel } from './components/ContextPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { FolderPermissionModal } from './components/FolderPermissionModal';
 import { UsbDeviceModal } from './components/UsbDeviceModal';
+import { AnimatedModal, AnimatedPopover } from './components/MotionSystem';
+import { computeContextBreakdown, formatContextCompact } from './utils/contextAnalytics';
 import {
   LinuxBootstrapWizard,
   isLinuxWizardDismissed,
@@ -69,6 +93,8 @@ import {
 import { OrchestratorProfileConfig, OrchestratorStudio } from './components/OrchestratorStudio';
 import { createDefaultOrchestratorWorkers } from './utils/autoRouter';
 import { execAndroidLinux, getAndroidLinuxStatus, hasAndroidLinux } from './services/androidLinux';
+import { setAndroidAgentActive } from './services/androidSystem';
+import { loadWorkspaceDbFromFolder, saveWorkspaceDbToFolder } from './services/workspaceDb';
 import {
   DeviceFolderState,
   deleteFromDeviceFolder,
@@ -109,9 +135,7 @@ function loadJson<T>(key: string, fallback: T, preferNative = false): T {
 }
 
 export default function App() {
-  const [preferences, setPreferences] = useState<AppPreferences>(() =>
-    loadJson(STORAGE_KEYS.PREFS, DEFAULT_PREFERENCES, true)
-  );
+  const { preferences, updatePreferences, resetPreferences, hydrateSettingsFromFolder } = useSettings();
   const [connectedProviders, setConnectedProviders] = useState<Record<string, ConnectedProviderConfig>>(() =>
     loadJson(STORAGE_KEYS.PROVIDERS, {}, true)
   );
@@ -148,10 +172,18 @@ export default function App() {
   const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState(false);
   const [workspaceDrawerTab, setWorkspaceDrawerTab] = useState<'files' | 'diff' | 'terminal'>('files');
+  const [livePreviewOpen, setLivePreviewOpen] = useState(false);
+  const [quickFileViewerPath, setQuickFileViewerPath] = useState<string | null>(null);
+  const [workspaceFocus, setWorkspaceFocus] = useState<{ path: string; reqId: number } | null>(null);
+  const [undoStack, setUndoStack] = useState<FileCheckpoint[]>([]);
+  const [redoStack, setRedoStack] = useState<FileCheckpoint[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('preferences');
   const [autoConnectProviderId, setAutoConnectProviderId] = useState<string | null>(null);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [contextPanelOpen, setContextPanelOpen] = useState(false);
+  const [isExitingSubAgent, setIsExitingSubAgent] = useState(false);
+  const [subAgentTicker, setSubAgentTicker] = useState(0);
   const [headerHidden, setHeaderHidden] = useState(false);
   const [backgroundModalOpen, setBackgroundModalOpen] = useState(false);
 
@@ -180,10 +212,7 @@ export default function App() {
   const [usbModalOpen, setUsbModalOpen] = useState(false);
   const [linuxWizardOpen, setLinuxWizardOpen] = useState(false);
   const [orchestratorStudioOpen, setOrchestratorStudioOpen] = useState(false);
-  const [autoRouterEnabled, setAutoRouterEnabled] = useState<boolean>(() => {
-    const saved = loadJson<{ autoRouterEnabled?: boolean } | null>(STORAGE_KEYS.ORCHESTRATOR_CONFIG, null, true);
-    return saved?.autoRouterEnabled !== undefined ? Boolean(saved.autoRouterEnabled) : true;
-  });
+  const autoRouterEnabled = preferences.autoRouterEnabled !== false;
   const [orchestratorWorkers, setOrchestratorWorkers] = useState<OrchestratorWorker[]>(() => {
     const saved = loadJson<{ workers?: OrchestratorWorker[] } | null>(STORAGE_KEYS.ORCHESTRATOR_CONFIG, null, true);
     if (saved?.workers && Array.isArray(saved.workers) && saved.workers.length > 0) {
@@ -191,10 +220,9 @@ export default function App() {
     }
     return createDefaultOrchestratorWorkers(null);
   });
-  const [installedIntegrations, setInstalledIntegrations] = useState<InstalledIntegration[]>(() => {
+  const mergeIntegrationsWithCatalog = (saved: InstalledIntegration[]): InstalledIntegration[] => {
     const base = buildInitialInstalledIntegrations();
-    const saved = loadJson<InstalledIntegration[] | null>(STORAGE_KEYS.INTEGRATIONS, null, true);
-    if (!saved || !Array.isArray(saved) || saved.length === 0) return base;
+    if (!Array.isArray(saved) || saved.length === 0) return base;
     const savedMap = new Map(saved.map((s) => [s.id, s]));
     const merged = base.map((b) => {
       const match = savedMap.get(b.id);
@@ -212,6 +240,11 @@ export default function App() {
     });
     const customSaved = saved.filter((s) => s.kind !== 'catalog');
     return [...customSaved, ...merged];
+  };
+
+  const [installedIntegrations, setInstalledIntegrations] = useState<InstalledIntegration[]>(() => {
+    const saved = loadJson<InstalledIntegration[] | null>(STORAGE_KEYS.INTEGRATIONS, null, true);
+    return saved ? mergeIntegrationsWithCatalog(saved) : buildInitialInstalledIntegrations();
   });
   const [projectMemoryMarkdown, setProjectMemoryMarkdown] = useState<string>(() => {
     try {
@@ -235,12 +268,90 @@ export default function App() {
   const queuedPromptsRef = useRef<string[]>([]);
   const streamScrollRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef(0);
+  const userScrolledUpRef = useRef(false);
+  const lastAutoScrollAtRef = useRef(0);
+  const programmaticScrollUntilRef = useRef(0);
   const pendingSwitchResolversRef = useRef<
     Record<
       string,
       (res: { decision: 'approve' | 'keep' | 'custom'; modelKey?: string; effort?: ReasoningEffort }) => void
     >
   >({});
+  const pendingPermissionResolversRef = useRef<
+    Record<string, (res: { approved: boolean }) => void>
+  >({});
+  const pendingQuestionsResolversRef = useRef<
+    Record<
+      string,
+      (res: { status: 'answered' | 'dismissed'; answers: UserQuestionAnswer[] }) => void
+    >
+  >({});
+  const [activeUserQuestions, setActiveUserQuestions] = useState<UserQuestionRequest | null>(null);
+  const [downloadToast, setDownloadToast] = useState<string | null>(null);
+  const downloadToastTimerRef = useRef<number | null>(null);
+  const [isCompactingContext, setIsCompactingContext] = useState(false);
+  const subAgentAbortRefs = useRef<Record<string, () => void>>({});
+
+  const showDownloadToast = (msg: string) => {
+    setDownloadToast(msg);
+    if (downloadToastTimerRef.current !== null) {
+      window.clearTimeout(downloadToastTimerRef.current);
+    }
+    downloadToastTimerRef.current = window.setTimeout(() => {
+      setDownloadToast(null);
+      downloadToastTimerRef.current = null;
+    }, 2600);
+  };
+
+  const workspaceDbHydratedUriRef = useRef<string | null>(null);
+
+  const hydrateWorkspaceDb = async (state: DeviceFolderState) => {
+    if (!state.connected || state.readOnly || !state.folderPath) return;
+    await hydrateSettingsFromFolder();
+    const db = await loadWorkspaceDbFromFolder();
+    if (db) {
+      if (db.sessions.length > 0) {
+        setSessions(db.sessions);
+        if (db.activeSessionId && db.sessions.some((s) => s.id === db.activeSessionId)) {
+          setActiveSessionId(db.activeSessionId);
+        }
+      }
+      if (db.undoStack.length > 0) {
+        setUndoStack(db.undoStack);
+      }
+      if (db.redoStack.length > 0) {
+        setRedoStack(db.redoStack);
+      }
+      if (db.installedIntegrations.length > 0) {
+        setInstalledIntegrations(mergeIntegrationsWithCatalog(db.installedIntegrations));
+      }
+      if (db.projectMemoryMarkdown) {
+        setProjectMemoryMarkdown(db.projectMemoryMarkdown);
+      }
+      if (db.orchestratorConfig?.workers?.length > 0) {
+        updatePreferences({ autoRouterEnabled: db.orchestratorConfig.autoRouterEnabled });
+        setOrchestratorWorkers(db.orchestratorConfig.workers);
+      }
+      workspaceDbHydratedUriRef.current = state.folderPath;
+    } else {
+      workspaceDbHydratedUriRef.current = state.folderPath;
+      void saveWorkspaceDbToFolder({
+        version: 1,
+        updatedAt: Date.now(),
+        workspaceName: state.folderName,
+        sessions,
+        activeSessionId,
+        undoStack,
+        redoStack,
+        installedIntegrations,
+        projectMemoryMarkdown,
+        orchestratorConfig: {
+          autoRouterEnabled: preferences.autoRouterEnabled !== false,
+          workers: orchestratorWorkers,
+        },
+      });
+    }
+  };
 
   // Restore persisted real device folder (Android SAF URI)
   useEffect(() => {
@@ -256,6 +367,12 @@ export default function App() {
             name: restored.state.folderName,
             path: restored.state.folderPath,
           });
+          if (!restored.state.readOnly) {
+            await hydrateWorkspaceDb(restored.state);
+          } else if (restored.state.writeCheckError) {
+            setIsFirstLaunchFolderPrompt(false);
+            setFolderModalOpen(true);
+          }
         } else if (restored.state.needsPermission) {
           setIsFirstLaunchFolderPrompt(false);
           setFolderModalOpen(true);
@@ -275,22 +392,23 @@ export default function App() {
     };
   }, []);
 
-  const applyConnectedFolder = (state: DeviceFolderState, files: VirtualFile[]) => {
+  const applyConnectedFolder = async (state: DeviceFolderState, files: VirtualFile[]) => {
     setDeviceFolderState(state);
     setVirtualFiles(files);
     setWorkspaceInfo({ name: state.folderName, path: state.folderPath });
     setIsFirstLaunchFolderPrompt(false);
     setFolderModalOpen(false);
+    await hydrateWorkspaceDb(state);
   };
 
   const handlePickDeviceFolder = async () => {
     const res = await pickDeviceFolder();
-    applyConnectedFolder(res.state, res.files);
+    await applyConnectedFolder(res.state, res.files);
   };
 
   const handleRequestPersistedPermission = async () => {
     const res = await requestPersistedPermission();
-    applyConnectedFolder(res.state, res.files);
+    await applyConnectedFolder(res.state, res.files);
   };
 
   const handleSyncDeviceFolder = async () => {
@@ -300,6 +418,7 @@ export default function App() {
   };
 
   const handleDisconnectDeviceFolder = async () => {
+    workspaceDbHydratedUriRef.current = null;
     await disconnectDeviceFolder();
     setDeviceFolderState({
       connected: false,
@@ -309,87 +428,120 @@ export default function App() {
       folderPath: '',
       fileCount: 0,
       readOnly: false,
+      writeVerified: false,
+      writeCheckError: null,
     });
     setWorkspaceInfo({ name: 'proje', path: '/workspace' });
   };
 
-  // Sync theme & typography attributes to <html>
+  // Zero-render GPU specular tap coordinate tracker for Liquid Glass buttons & cards
   useEffect(() => {
-    const html = document.documentElement;
-    html.setAttribute('data-theme', preferences.theme);
-    const resolvedScheme =
-      preferences.colorScheme === 'system'
-        ? window.matchMedia('(prefers-color-scheme: dark)').matches
-          ? 'dark'
-          : 'light'
-        : preferences.colorScheme;
-    html.setAttribute('data-color-scheme', resolvedScheme);
-    html.classList.toggle('dark', resolvedScheme === 'dark');
-    html.style.colorScheme = resolvedScheme;
+    let activeEl: HTMLElement | null = null;
+    let clearTimer: number | null = null;
 
-    const uiFontValue =
-      preferences.uiFont === 'Inter'
-        ? "'Inter', sans-serif"
-        : preferences.uiFont === 'Plus Jakarta Sans'
-          ? "'Plus Jakarta Sans', sans-serif"
-          : 'system-ui, sans-serif';
-    const codeFontValue =
-      preferences.codeFont === 'Fira Code'
-        ? "'Fira Code', ui-monospace, monospace"
-        : preferences.codeFont === 'Monospace'
-          ? 'ui-monospace, SFMono-Regular, Menlo, monospace'
-          : "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace";
-    html.style.setProperty('--oc-font-ui', uiFontValue);
-    html.style.setProperty('--oc-font-mono', codeFontValue);
-  }, [preferences.theme, preferences.colorScheme, preferences.uiFont, preferences.codeFont]);
+    const clearTapping = () => {
+      if (activeEl) {
+        activeEl.removeAttribute('data-tapping');
+        activeEl = null;
+      }
+      if (clearTimer !== null) {
+        window.clearTimeout(clearTimer);
+        clearTimer = null;
+      }
+    };
 
-  // Global keyboard shortcuts matching Settings -> Shortcuts
+    const onPointerDown = (e: PointerEvent) => {
+      const target = (e.target as HTMLElement | null)?.closest('.oc-specular-tap') as HTMLElement | null;
+      if (!target) return;
+      clearTapping();
+      const rect = target.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+        const yPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+        target.style.setProperty('--tap-x', `${xPct.toFixed(1)}%`);
+        target.style.setProperty('--tap-y', `${yPct.toFixed(1)}%`);
+      }
+      target.setAttribute('data-tapping', 'true');
+      activeEl = target;
+      clearTimer = window.setTimeout(clearTapping, 220);
+    };
+
+    document.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('pointerup', clearTapping, { passive: true });
+    window.addEventListener('pointercancel', clearTapping, { passive: true });
+    return () => {
+      clearTapping();
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointerup', clearTapping);
+      window.removeEventListener('pointercancel', clearTapping);
+    };
+  }, []);
+
+  // Global dynamic keyboard shortcuts matching Settings -> Shortcuts
   useEffect(() => {
+    const shortcuts = preferences.shortcuts ?? DEFAULT_SHORTCUTS;
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const lower = e.key.toLowerCase();
-      if (mod && e.key === ',') {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target !== null &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+
+      if (matchesShortcut(e, shortcuts.openSettings)) {
         e.preventDefault();
         setSettingsInitialTab('preferences');
         setSettingsOpen(true);
         return;
       }
-      if (mod && lower === 'n') {
+      if (matchesShortcut(e, shortcuts.newSession)) {
         e.preventDefault();
         setSettingsOpen(false);
         setActiveSessionId(null);
         setInspectedSubAgentId(null);
         return;
       }
-      if (mod && lower === 'b') {
+      if (matchesShortcut(e, shortcuts.toggleSidebar)) {
         e.preventDefault();
         if (preferences.layoutStyle === 'tabs') {
-          setPreferences((prev) => ({ ...prev, layoutStyle: 'sidebar' }));
+          updatePreferences({ layoutStyle: 'sidebar' });
           setSidebarDesktopOpen(true);
         } else {
           setSidebarDesktopOpen((v) => !v);
         }
         return;
       }
-      if (mod && (e.key === '`' || e.code === 'Backquote')) {
+      if (matchesShortcut(e, shortcuts.toggleTerminal)) {
         e.preventDefault();
         setWorkspaceDrawerTab('terminal');
         setWorkspaceDrawerOpen((v) => !v);
         return;
       }
-      if (mod && lower === 'm') {
+      if (matchesShortcut(e, shortcuts.openModelSelector)) {
         e.preventDefault();
         setSettingsOpen(false);
         setOpenModelSelectorSignal((n) => n + 1);
         return;
       }
-      if (e.key === 'Escape') {
+      if (!isEditable && matchesShortcut(e, shortcuts.redoChange)) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (!isEditable && matchesShortcut(e, shortcuts.undoChange)) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (matchesShortcut(e, shortcuts.stopSession)) {
         if (settingsOpen) {
           setSettingsOpen(false);
         } else if (backgroundModalOpen) {
           setBackgroundModalOpen(false);
         } else if (workspaceDrawerOpen) {
           setWorkspaceDrawerOpen(false);
+        } else if (inspectedSubAgentId) {
+          handleCloseSubAgentView();
         } else if (abortControllerRef.current) {
           abortControllerRef.current.abort();
           abortControllerRef.current = null;
@@ -398,12 +550,19 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [preferences.layoutStyle, settingsOpen, backgroundModalOpen, workspaceDrawerOpen]);
+  }, [
+    preferences.shortcuts,
+    preferences.layoutStyle,
+    settingsOpen,
+    backgroundModalOpen,
+    workspaceDrawerOpen,
+    inspectedSubAgentId,
+    undoStack,
+    redoStack,
+    virtualFiles,
+  ]);
 
   // Persist core state in localStorage + native SharedPreferences bridge
-  useEffect(() => {
-    setPersistentItem(STORAGE_KEYS.PREFS, JSON.stringify(preferences));
-  }, [preferences]);
   useEffect(() => {
     setPersistentItem(STORAGE_KEYS.PROVIDERS, JSON.stringify(connectedProviders));
   }, [connectedProviders]);
@@ -468,6 +627,150 @@ export default function App() {
     );
   }, [autoRouterEnabled, orchestratorWorkers]);
 
+  // Persist sessions, undo/redo checkpoints, skills/integrations, memory & orchestrator config inside .opencode/workspace_db.json
+  useEffect(() => {
+    if (
+      !deviceFolderState.connected ||
+      deviceFolderState.readOnly ||
+      !deviceFolderState.folderPath ||
+      workspaceDbHydratedUriRef.current !== deviceFolderState.folderPath
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void saveWorkspaceDbToFolder({
+        version: 1,
+        updatedAt: Date.now(),
+        workspaceName: deviceFolderState.folderName,
+        sessions,
+        activeSessionId,
+        undoStack,
+        redoStack,
+        installedIntegrations,
+        projectMemoryMarkdown,
+        orchestratorConfig: {
+          autoRouterEnabled,
+          workers: orchestratorWorkers,
+        },
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    deviceFolderState.connected,
+    deviceFolderState.readOnly,
+    deviceFolderState.folderPath,
+    deviceFolderState.folderName,
+    sessions,
+    activeSessionId,
+    undoStack,
+    redoStack,
+    installedIntegrations,
+    projectMemoryMarkdown,
+    autoRouterEnabled,
+    orchestratorWorkers,
+  ]);
+
+  // Keep Android screen awake (FLAG_KEEP_SCREEN_ON) & foreground service active while an agent is running
+  const runningSessionTitle = useMemo(() => {
+    const running = sessions.find((s) => s.isRunning);
+    return running ? running.title || 'Ajanlar çalışıyor...' : null;
+  }, [sessions]);
+
+  useEffect(() => {
+    const isRunning = Boolean(runningSessionTitle);
+    setAndroidAgentActive(isRunning, runningSessionTitle || undefined);
+  }, [runningSessionTitle]);
+
+  useEffect(() => {
+    return () => {
+      setAndroidAgentActive(false);
+    };
+  }, []);
+
+  // Android hardware Back button & edge-swipe gesture handler: closes topmost open UI layer first
+  useEffect(() => {
+    window.__handleAndroidBackPress = () => {
+      const win = window as Window & { __promptBoxBackHandled?: boolean };
+      win.__promptBoxBackHandled = false;
+      window.dispatchEvent(new CustomEvent('opencode:close-popovers'));
+      if (win.__promptBoxBackHandled) {
+        win.__promptBoxBackHandled = false;
+        return true;
+      }
+      if (quickFileViewerPath) {
+        setQuickFileViewerPath(null);
+        return true;
+      }
+      if (folderModalOpen && !isFirstLaunchFolderPrompt) {
+        setFolderModalOpen(false);
+        return true;
+      }
+      if (usbModalOpen) {
+        setUsbModalOpen(false);
+        return true;
+      }
+      if (linuxWizardOpen) {
+        setLinuxWizardOpen(false);
+        return true;
+      }
+      if (backgroundModalOpen) {
+        setBackgroundModalOpen(false);
+        return true;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return true;
+      }
+      if (orchestratorStudioOpen) {
+        setOrchestratorStudioOpen(false);
+        return true;
+      }
+      if (livePreviewOpen) {
+        setLivePreviewOpen(false);
+        return true;
+      }
+      if (contextPanelOpen) {
+        setContextPanelOpen(false);
+        return true;
+      }
+      if (toolsMenuOpen) {
+        setToolsMenuOpen(false);
+        return true;
+      }
+      if (workspaceDrawerOpen) {
+        setWorkspaceDrawerOpen(false);
+        return true;
+      }
+      if (sidebarMobileOpen) {
+        setSidebarMobileOpen(false);
+        return true;
+      }
+      if (inspectedSubAgentId) {
+        handleCloseSubAgentView();
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete window.__handleAndroidBackPress;
+    };
+  }, [
+    quickFileViewerPath,
+    folderModalOpen,
+    isFirstLaunchFolderPrompt,
+    usbModalOpen,
+    linuxWizardOpen,
+    backgroundModalOpen,
+    settingsOpen,
+    orchestratorStudioOpen,
+    livePreviewOpen,
+    contextPanelOpen,
+    toolsMenuOpen,
+    workspaceDrawerOpen,
+    sidebarMobileOpen,
+    inspectedSubAgentId,
+  ]);
+
   const activeOrchestratorWorkerCount = useMemo(
     () => orchestratorWorkers.filter((w) => w.enabled !== false).length,
     [orchestratorWorkers]
@@ -493,6 +796,36 @@ export default function App() {
     [activeSubAgents, inspectedSubAgentId]
   );
 
+  const handleCloseSubAgentView = () => {
+    if (!inspectedSubAgentId || isExitingSubAgent) return;
+    setIsExitingSubAgent(true);
+    setTimeout(() => {
+      setInspectedSubAgentId(null);
+      setIsExitingSubAgent(false);
+    }, 220);
+  };
+
+  useEffect(() => {
+    if (!inspectedSubAgent || inspectedSubAgent.status !== 'running') {
+      setSubAgentTicker(0);
+      return;
+    }
+    const baseSec = inspectedSubAgent.durationSec || 0;
+    setSubAgentTicker(baseSec);
+    const interval = setInterval(() => {
+      setSubAgentTicker((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [inspectedSubAgent?.id, inspectedSubAgent?.status]);
+
+  const activeWorkspaceLabel = deviceFolderState.connected
+    ? deviceFolderState.folderName
+    : workspaceInfo.name;
+  const activeWorkspacePath = deviceFolderState.connected
+    ? `~/${deviceFolderState.folderName}`
+    : workspaceInfo.path;
+  const activeWorkspaceInitial = (activeWorkspaceLabel.trim()[0] || 'A').toUpperCase();
+
   const sessionDiffItems = useMemo(() => {
     if (!activeSession) return [];
     return activeSession.messages
@@ -501,18 +834,74 @@ export default function App() {
       .filter((it) => it.toolName === 'write_file' || it.toolName === 'apply_diff');
   }, [activeSession]);
 
+  const liveContext = useMemo(
+    () =>
+      computeContextBreakdown({
+        session: activeSession,
+        selectedModel,
+        files: virtualFiles,
+        integrations: installedIntegrations,
+        enabledExtensions: preferences.extensions,
+        projectMemoryMarkdown,
+        codeModeEnabled: preferences.experimentalCodeMode !== false,
+      }),
+    [
+      activeSession,
+      selectedModel,
+      virtualFiles,
+      installedIntegrations,
+      preferences.extensions,
+      projectMemoryMarkdown,
+      preferences.experimentalCodeMode,
+    ]
+  );
+
   useEffect(() => {
     setHeaderHidden(false);
     lastScrollTopRef.current = 0;
+    userScrolledUpRef.current = false;
   }, [activeSessionId]);
 
+  const handleStreamWheel = (e: React.WheelEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (e.deltaY < -2 && distFromBottom > 36) {
+      userScrolledUpRef.current = true;
+    } else if (e.deltaY > 2 && distFromBottom <= 40) {
+      userScrolledUpRef.current = false;
+    }
+  };
+
+  const handleStreamTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distFromBottom > 56) {
+      userScrolledUpRef.current = true;
+    }
+  };
+
   const handleStreamScroll = (e: React.UIEvent<HTMLElement>) => {
-    if (toolsMenuOpen) {
+    const el = e.currentTarget;
+    const st = el.scrollTop;
+    const prev = lastScrollTopRef.current;
+    const distFromBottom = el.scrollHeight - st - el.clientHeight;
+    const inProgrammaticScroll = performance.now() < programmaticScrollUntilRef.current;
+
+    if (!inProgrammaticScroll) {
+      if (st < prev - 5 && distFromBottom > 56) {
+        userScrolledUpRef.current = true;
+      } else if (distFromBottom <= 36) {
+        userScrolledUpRef.current = false;
+      }
+    } else if (distFromBottom <= 24) {
+      userScrolledUpRef.current = false;
+    }
+
+    if (toolsMenuOpen || contextPanelOpen) {
       if (headerHidden) setHeaderHidden(false);
+      lastScrollTopRef.current = st;
       return;
     }
-    const st = e.currentTarget.scrollTop;
-    const prev = lastScrollTopRef.current;
     if (st <= 16) {
       if (headerHidden) setHeaderHidden(false);
     } else if (st > prev + 8 && st > 40) {
@@ -651,8 +1040,190 @@ export default function App() {
     }
   };
 
+  const pushUndoCheckpoint = (label: string, snapshotFiles: VirtualFile[]) => {
+    const cloned = snapshotFiles.map((f) => ({ ...f }));
+    setUndoStack((prev) => [
+      ...prev.slice(-29),
+      {
+        id: `cp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        label,
+        timestamp: Date.now(),
+        files: cloned,
+      },
+    ]);
+    setRedoStack([]);
+  };
+
+  const syncRestoredFilesToDevice = (prevFiles: VirtualFile[], nextFiles: VirtualFile[]) => {
+    if (!isDeviceFolderWritable()) return;
+    const prevMap = new Map(prevFiles.map((f) => [f.path, f.content]));
+    const nextMap = new Map(nextFiles.map((f) => [f.path, f.content]));
+    for (const [path, content] of nextMap.entries()) {
+      if (prevMap.get(path) !== content) {
+        void writeToDeviceFolder(path, content);
+      }
+    }
+    for (const path of prevMap.keys()) {
+      if (!nextMap.has(path)) {
+        void deleteFromDeviceFolder(path);
+      }
+    }
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) {
+      appendSystemInfoNotice('Geri alınacak değişiklik yok', 'Henüz kaydedilmiş bir dosya anlık görüntüsü (checkpoint) bulunmuyor.');
+      return;
+    }
+    const target = undoStack[undoStack.length - 1];
+    const currentSnapshot: FileCheckpoint = {
+      id: `cp_redo_${Date.now()}`,
+      label: target.label,
+      timestamp: Date.now(),
+      files: virtualFiles.map((f) => ({ ...f })),
+    };
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-29), currentSnapshot]);
+    syncRestoredFilesToDevice(virtualFiles, target.files);
+    setVirtualFiles(target.files);
+    setDeviceFolderState((d) => (d.connected ? { ...d, fileCount: target.files.length } : d));
+    appendSystemInfoNotice(
+      '↩ Değişiklik geri alındı (/undo)',
+      `Çalışma klasörü "${target.label}" öncesi haline döndürüldü.`
+    );
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) {
+      appendSystemInfoNotice('İleri alınacak değişiklik yok', 'Yeniden uygulanacak bir geri alınmış adım bulunmuyor.');
+      return;
+    }
+    const target = redoStack[redoStack.length - 1];
+    const currentSnapshot: FileCheckpoint = {
+      id: `cp_undo_${Date.now()}`,
+      label: target.label,
+      timestamp: Date.now(),
+      files: virtualFiles.map((f) => ({ ...f })),
+    };
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-29), currentSnapshot]);
+    syncRestoredFilesToDevice(virtualFiles, target.files);
+    setVirtualFiles(target.files);
+    setDeviceFolderState((d) => (d.connected ? { ...d, fileCount: target.files.length } : d));
+    appendSystemInfoNotice(
+      '↪ Değişiklik ileri alındı (/redo)',
+      `"${target.label}" değişikliği tekrar uygulandı.`
+    );
+  };
+
+  const handleCompactSession = async () => {
+    if (!activeSession || isCompactingContext) return;
+    const prevBoundary = activeSession.compactedBeforeIndex ?? 0;
+    const uncompactedMsgs = activeSession.messages.slice(prevBoundary);
+
+    if (activeSession.messages.length < 2 || uncompactedMsgs.length < 2) {
+      appendSystemInfoNotice(
+        preferences.language === 'en' ? 'Context already compact' : 'Bağlam zaten kompakt',
+        preferences.language === 'en'
+          ? 'There are not enough messages in this session to compact.'
+          : 'Bu oturumda sıkıştırılacak kadar uzun bir geçmiş henüz yok.'
+      );
+      return;
+    }
+
+    setIsCompactingContext(true);
+    const targetSessionId = activeSession.id;
+    const beforeTokens = liveContext.usedTokens;
+    const boundaryIdx = activeSession.messages.length;
+    const prevSummary = activeSession.compactedSummary;
+    const providerDef = selectedModel
+      ? PROVIDERS_CATALOG.find((p) => p.id === selectedModel.providerId)
+      : undefined;
+    const providerCfg = selectedModel ? connectedProviders[selectedModel.providerId] : undefined;
+
+    try {
+      const summary = await compactConversationHistory({
+        messages: uncompactedMsgs,
+        previousSummary: prevSummary,
+        model: selectedModel,
+        provider: providerDef,
+        providerConfig: providerCfg,
+        workspacePath: workspaceInfo.path,
+      });
+
+      const now = Date.now();
+      const previewCompactedSession: ChatSession = {
+        ...activeSession,
+        compactedBeforeIndex: boundaryIdx,
+        compactedSummary: summary,
+      };
+      const afterBreakdown = computeContextBreakdown({
+        session: previewCompactedSession,
+        selectedModel,
+        files: virtualFiles,
+        integrations: installedIntegrations,
+        enabledExtensions: preferences.extensions,
+        projectMemoryMarkdown,
+        codeModeEnabled: preferences.experimentalCodeMode !== false,
+      });
+
+      const afterTokens = afterBreakdown.usedTokens;
+      const savedTokens = Math.max(0, beforeTokens - afterTokens);
+
+      const compactionMsg: ChatMessage = {
+        id: `compact_${now}`,
+        role: 'assistant',
+        content: '',
+        createdAt: now,
+        statusLabel: 'Tamamlandı',
+        blocks: [
+          {
+            id: `compact_div_${now}`,
+            type: 'context_compaction',
+            beforeTokens,
+            afterTokens,
+            savedTokens,
+            summary,
+            archivedMessageCount: uncompactedMsgs.length,
+            timestamp: now,
+          },
+        ],
+      };
+
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === targetSessionId
+            ? {
+                ...s,
+                updatedAt: now,
+                compactedBeforeIndex: boundaryIdx,
+                compactedSummary: summary,
+                tokenCount: afterTokens,
+                contextPercent: Math.max(1, Math.round(afterBreakdown.usagePercent)),
+                messages: [...s.messages, compactionMsg],
+              }
+            : s
+        )
+      );
+
+      showDownloadToast(
+        `✓ Bağlam sıkıştırıldı (${formatContextCompact(beforeTokens)} → ${formatContextCompact(afterTokens)})`
+      );
+      requestAnimationFrame(() => {
+        streamScrollRef.current?.scrollTo({
+          top: streamScrollRef.current.scrollHeight,
+          behavior: preferences.reducedMotion ? 'auto' : 'smooth',
+        });
+      });
+    } finally {
+      setIsCompactingContext(false);
+    }
+  };
+
   const handleSlashAction = (cmd: string) => {
-    if (cmd === '/orchestrator') setMode('Orchestrator');
+    if (cmd === '/undo') handleUndo();
+    else if (cmd === '/redo') handleRedo();
+    else if (cmd === '/orchestrator') setMode('Orchestrator');
     else if (cmd === '/build') setMode('Build');
     else if (cmd === '/plan') setMode('Plan');
     else if (cmd === '/files') {
@@ -664,62 +1235,21 @@ export default function App() {
       appendSystemInfoNotice(
         preferences.language === 'en' ? 'OpenCode Commands & Shortcuts' : 'OpenCode Komutları ve Kısayollar',
         preferences.language === 'en'
-          ? 'Commands: /orchestrator, /build, /plan, /files, /models, /compact, /clear\nShortcuts: Ctrl+N (New), Ctrl+M (Models), Ctrl+B (Sidebar), Ctrl+` (Terminal), Ctrl+, (Settings)'
-          : 'Komutlar: /orchestrator, /build, /plan, /files, /models, /compact, /clear\nKısayollar: Ctrl+N (Yeni oturum), Ctrl+M (Modeller), Ctrl+B (Kenar çubuğu), Ctrl+` (Terminal), Ctrl+, (Ayarlar)'
+          ? 'Commands: /undo, /redo, /orchestrator, /build, /plan, /files, /models, /compact, /clear\nShortcuts: Ctrl+N (New), Ctrl+M (Models), Ctrl+B (Sidebar), Ctrl+` (Terminal), Ctrl+, (Settings)'
+          : 'Komutlar: /undo, /redo, /orchestrator, /build, /plan, /files, /models, /compact, /clear\nKısayollar: Ctrl+N (Yeni oturum), Ctrl+M (Modeller), Ctrl+B (Kenar çubuğu), Ctrl+` (Terminal), Ctrl+, (Ayarlar)'
       );
     } else if (cmd === '/compact') {
-      if (!activeSession || activeSession.messages.length <= 2) {
-        appendSystemInfoNotice(
-          preferences.language === 'en' ? 'Context already compact' : 'Bağlam zaten kompakt',
-          preferences.language === 'en'
-            ? 'There are not enough messages in this session to compact.'
-            : 'Bu oturumda sıkıştırılacak kadar uzun bir geçmiş henüz yok.'
-        );
-        return;
-      }
-      const now = Date.now();
-      const archivedCount = activeSession.messages.length - 2;
-      const summaryMsg: ChatMessage = {
-        id: `compact_${now}`,
-        role: 'assistant',
-        content: '',
-        createdAt: now,
-        statusLabel: 'Tamamlandı',
-        blocks: [
-          {
-            id: `compact_notice_${now}`,
-            type: 'notice',
-            variant: 'info',
-            title: preferences.language === 'en' ? 'Context compacted' : 'Bağlam geçmişi sıkıştırıldı',
-            description:
-              preferences.language === 'en'
-                ? `Summarized ${archivedCount} earlier messages to reduce context window usage.`
-                : `Bağlam kullanımını azaltmak için önceki ${archivedCount} ileti özetlendi ve sıkıştırıldı.`,
-          },
-        ],
-      };
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.id === activeSession.id
-            ? {
-                ...s,
-                updatedAt: now,
-                tokenCount: Math.max(250, Math.round(s.tokenCount * 0.4)),
-                contextPercent: Math.max(1, Math.round(s.contextPercent * 0.4)),
-                messages: [summaryMsg, ...s.messages.slice(-2)],
-              }
-            : s
-        )
-      );
+      void handleCompactSession();
     }
   };
 
   const handleSubmitPrompt = async (promptOverride?: string) => {
     const rawTrimmed = (promptOverride ?? input).trim();
+    const isShellBang = rawTrimmed.startsWith('!');
     const hasPendingAttachments = !promptOverride && attachments.length > 0;
     const trimmed = rawTrimmed || (hasPendingAttachments ? 'Eklenen bağlam ve dosyaları incele.' : '');
     if (!trimmed) return;
-    if (!selectedModel) return;
+    if (!isShellBang && !selectedModel) return;
 
     // Handle quick slash commands sent as message
     if (trimmed === '/clear') {
@@ -727,6 +1257,122 @@ export default function App() {
       navigateToSession(null);
       return;
     }
+    if (trimmed === '/compact') {
+      if (!promptOverride) setInput('');
+      void handleCompactSession();
+      return;
+    }
+
+    // ! (Bang) Shell Mode: run directly in virtual Ubuntu/Android shell without calling LLM
+    if (isShellBang) {
+      const cmd = rawTrimmed.slice(1).trim();
+      if (!cmd) return;
+      if (!promptOverride) {
+        setInput('');
+        setAttachments([]);
+      }
+      const now = Date.now();
+      const cmdStart = performance.now();
+      let shellOut = '';
+      let exitCode = 0;
+      let envLabel = 'Sanal Kabuk';
+
+      if (hasAndroidLinux()) {
+        const res = execAndroidLinux(cmd);
+        if (res) {
+          shellOut = (res.output || '').trim() || '(çıktı yok)';
+          exitCode = res.exitCode;
+          envLabel = 'Ubuntu (Android)';
+        } else {
+          const sim = simulateTerminalCommand(cmd, virtualFiles, workspaceInfo.path);
+          shellOut = sim.output;
+          exitCode = sim.exitCode;
+        }
+      } else {
+        const sim = simulateTerminalCommand(cmd, virtualFiles, workspaceInfo.path);
+        shellOut = sim.output;
+        exitCode = sim.exitCode;
+      }
+
+      const durationMs = Math.max(1, Math.round(performance.now() - cmdStart));
+      setTerminalEntries((prev) => [
+        ...prev,
+        {
+          id: `t_bang_${now}`,
+          command: cmd,
+          output: shellOut,
+          exitCode,
+          timestamp: now,
+        },
+      ]);
+
+      const userShellMsg: ChatMessage = {
+        id: `u_sh_${now}`,
+        role: 'user',
+        content: rawTrimmed,
+        createdAt: now,
+        mode,
+      };
+      const shellResultMsg: ChatMessage = {
+        id: `a_sh_${now}`,
+        role: 'assistant',
+        content: `$ ${cmd}\n${shellOut}`,
+        createdAt: now + 1,
+        mode,
+        isStreaming: false,
+        statusLabel: exitCode === 0 ? 'Tamamlandı' : 'Hata',
+        blocks: [
+          {
+            id: `blk_sh_${now}`,
+            type: 'shell_command',
+            command: cmd,
+            output: shellOut,
+            exitCode,
+            envLabel,
+            durationMs,
+          },
+        ],
+      };
+
+      if (!activeSessionId) {
+        const newId = `sess_${now}`;
+        const newSession: ChatSession = {
+          id: newId,
+          title: `$_ ${cmd.slice(0, 30)}`,
+          workspaceName: workspaceInfo.name,
+          workspacePath: workspaceInfo.path,
+          createdAt: now,
+          updatedAt: now,
+          tokenCount: Math.max(100, Math.round((cmd.length + shellOut.length) / 3.7)),
+          contextPercent: 1,
+          isRunning: false,
+          messages: [userShellMsg, shellResultMsg],
+        };
+        setSessions((prev) => [newSession, ...prev]);
+        navigateToSession(newId);
+      } else {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === activeSessionId
+              ? {
+                  ...s,
+                  updatedAt: now,
+                  messages: [...s.messages, userShellMsg, shellResultMsg],
+                }
+              : s
+          )
+        );
+      }
+      requestAnimationFrame(() => {
+        streamScrollRef.current?.scrollTo({
+          top: streamScrollRef.current.scrollHeight,
+          behavior: preferences.reducedMotion ? 'auto' : 'smooth',
+        });
+      });
+      return;
+    }
+
+    if (!selectedModel) return;
 
     // Handle follow-up behavior when already streaming
     if (activeSession?.isRunning && abortControllerRef.current && !promptOverride) {
@@ -792,18 +1438,7 @@ export default function App() {
           ],
     };
 
-    const priorHistory: Array<{ role: 'user' | 'assistant'; content: string }> = activeSession
-      ? activeSession.messages.map((m) => ({
-          role: m.role,
-          content:
-            m.role === 'user'
-              ? m.content
-              : m.blocks
-                  ?.filter((b) => b.type === 'text')
-                  .map((b) => (b.type === 'text' ? b.content : ''))
-                  .join('\n') || m.content,
-        }))
-      : [];
+    const sessionSnapshot = activeSession;
 
     if (!targetSessionId) {
       targetSessionId = `sess_${now}`;
@@ -837,6 +1472,18 @@ export default function App() {
       );
     }
 
+    // Scroll immediately after adding the user message so rise-and-scale flight animation plays at 60/120 FPS
+    userScrolledUpRef.current = false;
+    requestAnimationFrame(() => {
+      if (streamScrollRef.current) {
+        programmaticScrollUntilRef.current = performance.now() + 320;
+        streamScrollRef.current.scrollTo({
+          top: streamScrollRef.current.scrollHeight,
+          behavior: preferences.reducedMotion ? 'auto' : 'smooth',
+        });
+      }
+    });
+
     if (!providerCfg) {
       return;
     }
@@ -844,8 +1491,99 @@ export default function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    // Expand @mentions with file context inline for prompt
+    // Yield one animation frame + 180ms so composer spring & message flight complete with zero JS freeze
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => {
+        window.setTimeout(resolve, preferences.reducedMotion ? 0 : 180);
+      });
+    });
+    if (controller.signal.aborted) {
+      return;
+    }
+
+    const activeMsgsForHistory = sessionSnapshot
+      ? sessionSnapshot.compactedBeforeIndex && sessionSnapshot.compactedBeforeIndex > 0
+        ? sessionSnapshot.messages.slice(sessionSnapshot.compactedBeforeIndex)
+        : sessionSnapshot.messages
+      : [];
+
+    const priorHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...(sessionSnapshot?.compactedSummary
+        ? [
+            {
+              role: 'user' as const,
+              content: `[ÖNCEKİ OTURUM TEKNİK ÖZETİ]\n${sessionSnapshot.compactedSummary}`,
+            },
+            {
+              role: 'assistant' as const,
+              content: 'Anlaşıldı, önceki teknik bağlam özetini koruyarak devam ediyorum.',
+            },
+          ]
+        : []),
+      ...activeMsgsForHistory
+        .filter((m) => !m.blocks?.some((b) => b.type === 'context_compaction'))
+        .map((m) => ({
+          role: m.role,
+          content:
+            m.role === 'user'
+              ? m.content
+              : m.blocks
+                  ?.map((b) => {
+                    if (b.type === 'text') return b.content;
+                    if (b.type === 'shell_command') {
+                      return `[Kabuk Çıktısı: $ ${b.command} (exit ${b.exitCode})]\n${b.output}`;
+                    }
+                    return '';
+                  })
+                  .filter(Boolean)
+                  .join('\n') || m.content,
+        })),
+    ];
+
+    // Expand inline !`command` shell snippets directly into the prompt before calling LLM
     let enrichedPrompt = trimmed;
+    const inlineCmdRegex = /!`([^`]+)`/g;
+    const inlineMatches = Array.from(trimmed.matchAll(inlineCmdRegex));
+    if (inlineMatches.length > 0) {
+      const cmdBlocks: string[] = [];
+      for (const m of inlineMatches) {
+        const inlineCmd = m[1].trim();
+        if (!inlineCmd) continue;
+        let out = '';
+        let code = 0;
+        if (hasAndroidLinux()) {
+          const res = execAndroidLinux(inlineCmd);
+          if (res) {
+            out = (res.output || '').trim();
+            code = res.exitCode;
+          } else {
+            const sim = simulateTerminalCommand(inlineCmd, virtualFiles, workspaceInfo.path);
+            out = sim.output;
+            code = sim.exitCode;
+          }
+        } else {
+          const sim = simulateTerminalCommand(inlineCmd, virtualFiles, workspaceInfo.path);
+          out = sim.output;
+          code = sim.exitCode;
+        }
+        setTerminalEntries((prev) => [
+          ...prev,
+          {
+            id: `t_inl_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            command: inlineCmd,
+            output: out || '(çıktı yok)',
+            exitCode: code,
+            timestamp: Date.now(),
+          },
+        ]);
+        cmdBlocks.push(`$ ${inlineCmd} (exit ${code})\n${out || '(çıktı yok)'}`);
+      }
+      if (cmdBlocks.length > 0) {
+        enrichedPrompt += `\n\nSatır içi kabuk çıktıları:\n${cmdBlocks.join('\n\n')}`;
+      }
+    }
+
+    // Expand @mentions with file context inline for prompt
     const mentionMatches = trimmed.match(/@([^\s]+)/g);
     if (mentionMatches) {
       const contexts: string[] = [];
@@ -880,6 +1618,91 @@ export default function App() {
       );
     };
 
+    // Coalesce high-frequency streaming callbacks into 1 state commit per animation frame (60/120fps)
+    let streamRafId: number | null = null;
+    let pendingBlocks: TimelineBlock[] | null = null;
+    let pendingSubAgents: SubAgentRun[] | null = null;
+    let pendingTelemetry: {
+      statusLabel: string;
+      durationSec: number;
+      tokensPerSec?: number;
+      tokensDelta: number;
+    } | null = null;
+    let pendingScrollToBottom = false;
+
+    const flushStreamingFrame = () => {
+      streamRafId = null;
+      const b = pendingBlocks;
+      const sa = pendingSubAgents;
+      const tel = pendingTelemetry;
+      const doScroll = pendingScrollToBottom;
+      pendingBlocks = null;
+      pendingSubAgents = null;
+      pendingTelemetry = null;
+      pendingScrollToBottom = false;
+
+      if (!b && !sa && !tel) return;
+
+      setSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== targetSessionId) return s;
+          const nextTokenCount = tel ? Math.max(s.tokenCount, 300 + tel.tokensDelta) : s.tokenCount;
+          const nextContextPct = tel
+            ? Math.min(
+                99,
+                Math.max(1, Math.round(((300 + tel.tokensDelta) / selectedModel.contextWindow) * 100))
+              )
+            : s.contextPercent;
+          return {
+            ...s,
+            updatedAt: Date.now(),
+            tokenCount: nextTokenCount,
+            contextPercent: nextContextPct,
+            messages: s.messages.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    ...(b !== null ? { blocks: b } : {}),
+                    ...(sa !== null ? { subAgents: sa } : {}),
+                    ...(tel !== null
+                      ? {
+                          statusLabel: tel.statusLabel,
+                          durationSec: tel.durationSec,
+                          tokensPerSec: tel.tokensPerSec,
+                        }
+                      : {}),
+                  }
+                : m
+            ),
+          };
+        })
+      );
+
+      if (doScroll && streamScrollRef.current && !userScrolledUpRef.current) {
+        const el = streamScrollRef.current;
+        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (distFromBottom > 2) {
+          const nowTs = performance.now();
+          if (preferences.reducedMotion) {
+            programmaticScrollUntilRef.current = nowTs + 120;
+            el.scrollTop = el.scrollHeight;
+          } else if (nowTs - lastAutoScrollAtRef.current >= 95) {
+            lastAutoScrollAtRef.current = nowTs;
+            programmaticScrollUntilRef.current = nowTs + 260;
+            el.scrollTo({
+              top: el.scrollHeight,
+              behavior: 'smooth',
+            });
+          }
+        }
+      }
+    };
+
+    const scheduleStreamingFlush = () => {
+      if (streamRafId !== null) return;
+      streamRafId = window.requestAnimationFrame(flushStreamingFrame);
+    };
+
     try {
       await runAgentConversation({
         prompt: enrichedPrompt,
@@ -892,8 +1715,10 @@ export default function App() {
         autoRouterModels: models,
         connectedProviders,
         modelSwitchMode: preferences.modelSwitchMode ?? 'ask',
+        autoAcceptTraces: preferences.autoAcceptTraces,
         orchestratorWorkers,
         autoRouterEnabled,
+        autoEffortEnabled: preferences.autoEffortEnabled !== false,
         installedIntegrations,
         projectMemoryMarkdown,
         files: virtualFiles,
@@ -902,42 +1727,24 @@ export default function App() {
         localBridgeUrl: preferences.localBridgeUrl,
         deviceFolderName: deviceFolderState.connected ? deviceFolderState.folderName : undefined,
         enabledExtensions: preferences.extensions,
+        codeModeEnabled: preferences.experimentalCodeMode !== false,
         signal: controller.signal,
         callbacks: {
           onBlocksChange: (blocks) => {
-            patchAssistantMsg((m) => ({ ...m, blocks }));
-            streamScrollRef.current?.scrollTo({
-              top: streamScrollRef.current.scrollHeight,
-              behavior: preferences.reducedMotion ? 'auto' : 'smooth',
-            });
+            pendingBlocks = blocks;
+            pendingScrollToBottom = true;
+            scheduleStreamingFlush();
           },
           onDynamicRouterSummary: (summary) => {
             patchAssistantMsg((m) => ({ ...m, dynamicRouterSummary: summary }));
           },
           onSubAgentsChange: (subAgents) => {
-            patchAssistantMsg((m) => ({ ...m, subAgents }));
+            pendingSubAgents = subAgents;
+            scheduleStreamingFlush();
           },
-          onTelemetry: ({ statusLabel, durationSec, tokensPerSec, tokensDelta }) => {
-            patchAssistantMsg((m) => ({
-              ...m,
-              statusLabel,
-              durationSec,
-              tokensPerSec,
-            }));
-            setSessions((prev) =>
-              prev.map((s) =>
-                s.id === targetSessionId
-                  ? {
-                      ...s,
-                      tokenCount: Math.max(s.tokenCount, 300 + tokensDelta),
-                      contextPercent: Math.min(
-                        99,
-                        Math.max(1, Math.round(((300 + tokensDelta) / selectedModel.contextWindow) * 100))
-                      ),
-                    }
-                  : s
-              )
-            );
+          onTelemetry: (telemetry) => {
+            pendingTelemetry = telemetry;
+            scheduleStreamingFlush();
           },
           onFilesChange: (nextFiles) => {
             setVirtualFiles(nextFiles);
@@ -953,6 +1760,18 @@ export default function App() {
               ...m,
               resolvedEffort: effort,
               autoEffortReason: reason,
+            }));
+          },
+          onActiveModelChange: (nextModel, nextProvider, nextEffort) => {
+            setSelectedModelKey(getModelKey(nextModel));
+            patchAssistantMsg((m) => ({
+              ...m,
+              modelId: nextModel.id,
+              modelName: nextModel.name,
+              providerName: nextProvider.name,
+              reasoningEffort: nextEffort ?? m.reasoningEffort,
+              resolvedEffort:
+                nextEffort && nextEffort !== 'Auto' ? nextEffort : m.resolvedEffort,
             }));
           },
           onUpdateProjectMemory: (nextMd) => {
@@ -978,23 +1797,99 @@ export default function App() {
                 { once: true }
               );
             }),
+          onRequestPermission: (req) =>
+            new Promise((resolve) => {
+              notifyUserEvent(preferences, {
+                kind: 'permission',
+                title: 'OpenCode · İzin Gerekli',
+                body: req.description,
+              });
+              let settled = false;
+              const finish = (res: { approved: boolean }) => {
+                if (settled) return;
+                settled = true;
+                delete pendingPermissionResolversRef.current[req.requestId];
+                resolve(res);
+              };
+              pendingPermissionResolversRef.current[req.requestId] = finish;
+              controller.signal.addEventListener(
+                'abort',
+                () => finish({ approved: false }),
+                { once: true }
+              );
+            }),
+          onRequestUserQuestions: (req) =>
+            new Promise((resolve) => {
+              notifyUserEvent(preferences, {
+                kind: 'question',
+                title: 'OpenCode · Sorunuz Var',
+                body: req.questions[0]?.question || 'Ajan yanıtınızı bekliyor.',
+              });
+              let settled = false;
+              const finish = (res: {
+                status: 'answered' | 'dismissed';
+                answers: UserQuestionAnswer[];
+              }) => {
+                if (settled) return;
+                settled = true;
+                delete pendingQuestionsResolversRef.current[req.requestId];
+                setActiveUserQuestions((prev) =>
+                  prev?.requestId === req.requestId ? null : prev
+                );
+                resolve(res);
+              };
+              pendingQuestionsResolversRef.current[req.requestId] = finish;
+              setActiveUserQuestions(req);
+              controller.signal.addEventListener(
+                'abort',
+                () => finish({ status: 'dismissed', answers: [] }),
+                { once: true }
+              );
+            }),
+          onBeforeFileMutate: (label, snapshotFiles) => {
+            pushUndoCheckpoint(label, snapshotFiles);
+          },
+          onRegisterSubAgentAbort: (subAgentId, abortFn) => {
+            subAgentAbortRefs.current[subAgentId] = abortFn;
+          },
         },
       });
       void sendIntegrationNotification(
         installedIntegrations,
         `OpenCode görev tamamlandı (${mode} · ${selectedModel.name}): ${trimmed.slice(0, 140)}`
       );
-      if (
-        preferences.notifyAgentDone &&
-        typeof Notification !== 'undefined' &&
-        Notification.permission === 'granted'
-      ) {
-        new Notification('OpenCode', {
-          body: preferences.messagePreviews ? `${selectedModel.name} yanıtı tamamlandı.` : 'Görev tamamlandı.',
+      if (!controller.signal.aborted) {
+        notifyUserEvent(preferences, {
+          kind: 'agent_done',
+          title: 'OpenCode',
+          body: `${selectedModel.name} yanıtı tamamlandı.`,
         });
+        if (!sessionSnapshot && trimmed) {
+          void (async () => {
+            const generated = await generateSessionTitle({
+              prompt: trimmed,
+              assistantReply: trimmed.slice(0, 200),
+              titleModelId: preferences.titleModelId,
+              defaultModel: selectedModel,
+              models,
+              connectedProviders,
+              language: preferences.language,
+            });
+            if (generated) {
+              setSessions((prev) =>
+                prev.map((s) => (s.id === targetSessionId ? { ...s, title: generated } : s))
+              );
+            }
+          })();
+        }
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
+        notifyUserEvent(preferences, {
+          kind: 'error',
+          title: `${providerDef.name} hatası`,
+          body: (err as Error).message,
+        });
         patchAssistantMsg((m) => ({
           ...m,
           blocks: [
@@ -1010,6 +1905,10 @@ export default function App() {
         }));
       }
     } finally {
+      if (streamRafId !== null) {
+        window.cancelAnimationFrame(streamRafId);
+        flushStreamingFrame();
+      }
       patchAssistantMsg((m) => ({ ...m, isStreaming: false }));
       setSessions((prev) =>
         prev.map((s) => (s.id === targetSessionId ? { ...s, isRunning: false } : s))
@@ -1051,11 +1950,32 @@ export default function App() {
     setSessions((prev) =>
       prev.map((s) => ({
         ...s,
-        messages: s.messages.map((m) =>
-          m.blocks
-            ? {
-                ...m,
-                blocks: m.blocks.map((b) =>
+        messages: s.messages.map((m) => ({
+          ...m,
+          blocks: m.blocks
+            ? m.blocks.map((b) =>
+                b.type === 'model_switch_request' && b.requestId === requestId
+                  ? {
+                      ...b,
+                      status: statusMap[decision],
+                      selectedModelName:
+                        decision === 'custom'
+                          ? customModel?.name ?? b.proposedModelName
+                          : decision === 'approve'
+                            ? b.proposedModelName
+                            : b.currentModelName,
+                      proposedEffort:
+                        decision === 'custom' && customEffort && customEffort !== 'Auto'
+                          ? customEffort
+                          : b.proposedEffort,
+                    }
+                  : b
+              )
+            : m.blocks,
+          subAgents: m.subAgents
+            ? m.subAgents.map((sub) => ({
+                ...sub,
+                blocks: sub.blocks.map((b) =>
                   b.type === 'model_switch_request' && b.requestId === requestId
                     ? {
                         ...b,
@@ -1073,14 +1993,65 @@ export default function App() {
                       }
                     : b
                 ),
-              }
-            : m
-        ),
+              }))
+            : m.subAgents,
+        })),
       }))
     );
     const resolver = pendingSwitchResolversRef.current[requestId];
     if (resolver) {
       resolver({ decision, modelKey: customModelKey, effort: customEffort });
+    }
+  };
+
+  const handleResolvePermission = (requestId: string, approved: boolean) => {
+    const nextStatus = approved ? 'approved' : 'denied';
+    setSessions((prev) =>
+      prev.map((s) => ({
+        ...s,
+        messages: s.messages.map((m) => ({
+          ...m,
+          blocks: m.blocks
+            ? m.blocks.map((b) =>
+                b.type === 'permission_request' && b.requestId === requestId
+                  ? { ...b, status: nextStatus }
+                  : b
+              )
+            : m.blocks,
+          subAgents: m.subAgents
+            ? m.subAgents.map((sub) => ({
+                ...sub,
+                blocks: sub.blocks.map((b) =>
+                  b.type === 'permission_request' && b.requestId === requestId
+                    ? { ...b, status: nextStatus }
+                    : b
+                ),
+              }))
+            : m.subAgents,
+        })),
+      }))
+    );
+    const resolver = pendingPermissionResolversRef.current[requestId];
+    if (resolver) {
+      resolver({ approved });
+    }
+  };
+
+  const handleSubmitUserQuestions = (requestId: string, answers: UserQuestionAnswer[]) => {
+    const resolver = pendingQuestionsResolversRef.current[requestId];
+    if (resolver) {
+      resolver({ status: 'answered', answers });
+    } else {
+      setActiveUserQuestions((prev) => (prev?.requestId === requestId ? null : prev));
+    }
+  };
+
+  const handleDismissUserQuestions = (requestId: string) => {
+    const resolver = pendingQuestionsResolversRef.current[requestId];
+    if (resolver) {
+      resolver({ status: 'dismissed', answers: [] });
+    } else {
+      setActiveUserQuestions((prev) => (prev?.requestId === requestId ? null : prev));
     }
   };
 
@@ -1121,12 +2092,44 @@ export default function App() {
     );
   };
 
+  const handleStopSubAgent = (subAgentId: string) => {
+    const abortFn = subAgentAbortRefs.current[subAgentId];
+    if (abortFn) {
+      abortFn();
+      delete subAgentAbortRefs.current[subAgentId];
+    }
+    setSessions((prev) =>
+      prev.map((s) => ({
+        ...s,
+        messages: s.messages.map((m) => ({
+          ...m,
+          blocks: m.blocks?.map((b) =>
+            b.type === 'subagent_event' && b.subAgentId === subAgentId && b.eventKind === 'started'
+              ? { ...b, eventKind: 'stopped' }
+              : b
+          ),
+          subAgents: m.subAgents?.map((sub) =>
+            sub.id === subAgentId
+              ? {
+                  ...sub,
+                  status: 'stopped',
+                  blocks: sub.blocks.map((blk) =>
+                    blk.type === 'thinking' ? { ...blk, isStreaming: false } : blk
+                  ),
+                }
+              : sub
+          ),
+        })),
+      }))
+    );
+  };
+
   const handleSaveOrchestratorConfig = (config: OrchestratorProfileConfig) => {
     if (config.mainModel) {
       handleSelectModel(config.mainModel);
     }
     setReasoningEffort(config.mainEffort);
-    setAutoRouterEnabled(config.autoRouterEnabled);
+    updatePreferences({ autoRouterEnabled: config.autoRouterEnabled });
     setOrchestratorWorkers(
       config.workers.map((w) => ({
         ...w,
@@ -1436,227 +2439,313 @@ export default function App() {
           </div>
         )}
 
-        {/* Main Viewport with Auto-Hide Minimalist Header */}
+        {/* File Download / Context Compaction Toast */}
+        {downloadToast && (
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-24px)] pointer-events-none animate-toast">
+            <div className="oc-liquid-pill flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium text-emerald-300 shadow-2xl">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate">{downloadToast}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Main Viewport with Auto-Hide Liquid Glass Header */}
         <div className="relative flex flex-1 min-h-0 flex-col">
           {/* Auto-Hide Header Bar: Strictly 3 clean elements (☰ + Active Name | ⊞ Araçlar) */}
           <header
-            className="absolute top-0 left-0 right-0 z-30 flex h-12 items-center justify-between gap-3 px-3 sm:px-4 backdrop-blur-md"
+            className={`absolute top-0 left-0 right-0 z-30 flex h-12 items-center justify-between gap-2 px-3 sm:px-4 will-change-transform ${
+              activeSession ? 'oc-liquid-header' : ''
+            }`}
             style={{
-              backgroundColor: activeSession ? 'rgba(9, 9, 11, 0.84)' : 'transparent',
-              borderBottom: activeSession ? '1px solid var(--oc-border)' : '1px solid transparent',
-              transform: headerHidden && activeSession ? 'translateY(-100%)' : 'translateY(0)',
-              transition: 'transform 200ms ease',
+              backgroundColor: activeSession ? undefined : 'transparent',
+              borderBottom: activeSession ? undefined : '1px solid transparent',
+              transform: headerHidden && activeSession ? 'translate3d(0, -100%, 0)' : 'none',
+              transition: 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)',
             }}
           >
-            {/* Left: ☰ + Active Folder/Session Name */}
-            <div className="flex items-center gap-2.5 min-w-0">
+            {/* Left: ☰ + Interactive Breadcrumb (A workspace / session / sub-agent) */}
+            <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
               <button
                 type="button"
                 onClick={() => {
                   if (window.innerWidth < 768) {
                     setSidebarMobileOpen(true);
                   } else if (preferences.layoutStyle === 'tabs') {
-                    setPreferences((prev) => ({ ...prev, layoutStyle: 'sidebar' }));
+                    updatePreferences({ layoutStyle: 'sidebar' });
                     setSidebarDesktopOpen(true);
                   } else {
                     setSidebarDesktopOpen((v) => !v);
                   }
                 }}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-300 hover:bg-white/[0.07] transition-colors"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#E4E4E7] transition-colors"
                 aria-label="Sol menüyü aç"
               >
-                <Menu className="h-[18px] w-[18px]" />
+                <Menu className="h-[17px] w-[17px]" />
+              </button>
+
+              <nav aria-label="Oturum yolu" className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden text-[13px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsFirstLaunchFolderPrompt(false);
+                    setFolderModalOpen(true);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#E4E4E7] transition-colors min-w-0 overflow-hidden ${
+                    activeSession ? 'max-w-[110px] sm:max-w-[165px] shrink' : 'flex-1'
+                  }`}
+                  title="Çalışma klasörünü değiştir"
+                >
+                  <span className="flex h-4.5 w-4.5 items-center justify-center rounded bg-[#27272A] font-mono text-[10px] font-semibold text-[#E4E4E7] shrink-0">
+                    {activeWorkspaceInitial}
+                  </span>
+                  <span className={`truncate ${!activeSession ? 'font-medium text-[#E4E4E7]' : ''}`}>
+                    {activeWorkspaceLabel}
+                  </span>
+                </button>
+
+                {activeSession && (
+                  <>
+                    <span className="text-[#52525B] shrink-0" aria-hidden="true">/</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (inspectedSubAgent) handleCloseSubAgentView();
+                      }}
+                      className={`flex-1 min-w-0 truncate rounded-md px-1.5 py-1 text-left transition-colors ${
+                        inspectedSubAgent
+                          ? 'text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#E4E4E7] cursor-pointer sm:max-w-[180px]'
+                          : 'font-medium text-[#E4E4E7] cursor-default'
+                      }`}
+                      title={activeSession.title}
+                    >
+                      {activeSession.title}
+                    </button>
+                  </>
+                )}
+
+                {activeSession && inspectedSubAgent && (
+                  <>
+                    <span className="text-[#52525B] shrink-0 hidden sm:inline" aria-hidden="true">/</span>
+                    <span
+                      className="hidden sm:inline truncate font-medium text-[#E4E4E7] max-w-[260px]"
+                      title={inspectedSubAgent.taskTitle}
+                    >
+                      {inspectedSubAgent.taskTitle}
+                    </span>
+                  </>
+                )}
+              </nav>
+            </div>
+
+            {/* Right: Live Circular SVG Token Progress Ring (opens Bağlam Panel) + ⊞ Araçlar */}
+            <div className="relative flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {(() => {
+                const pct = Math.max(0, Math.min(100, liveContext.usagePercent));
+                const usedTokens = liveContext.usedTokens;
+                const r = 7;
+                const circ = 2 * Math.PI * r;
+                const dashOffset = circ - (pct / 100) * circ;
+                const ringColor =
+                  pct >= 85 ? '#F87171' : pct >= 65 ? '#F59E0B' : pct >= 40 ? '#E4E4E7' : '#A1A1AA';
+
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextPanelOpen((v) => !v);
+                      setToolsMenuOpen(false);
+                    }}
+                    aria-expanded={contextPanelOpen}
+                    aria-label="Bağlam analiz panelini aç"
+                    className="oc-liquid-pill oc-specular-tap flex h-8 items-center gap-1.5 rounded-full border px-2 sm:px-2.5 text-[11.5px] font-mono text-[#E4E4E7] hover:bg-white/[0.08] transition-colors whitespace-nowrap tabular-nums shrink-0"
+                    title={`${Math.round(pct)}% · ${formatContextCompact(usedTokens)} / ${formatContextCompact(liveContext.modelMaxTokens)} token`}
+                  >
+                    <svg className="h-[18px] w-[18px] -rotate-90 shrink-0" viewBox="0 0 18 18" aria-hidden="true">
+                      <circle cx="9" cy="9" r={r} fill="none" stroke="#222226" strokeWidth="2" />
+                      <circle
+                        cx="9"
+                        cy="9"
+                        r={r}
+                        fill="none"
+                        stroke={ringColor}
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeDasharray={circ}
+                        strokeDashoffset={dashOffset}
+                        style={{ transition: 'stroke-dashoffset 220ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+                      />
+                    </svg>
+                    <span className="hidden sm:inline">{formatContextCompact(usedTokens)}</span>
+                    <span className="sm:hidden">{pct < 1 && pct > 0 ? `${pct}%` : `${Math.round(pct)}%`}</span>
+                  </button>
+                );
+              })()}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen((v) => !v);
+                  setContextPanelOpen(false);
+                }}
+                aria-expanded={toolsMenuOpen}
+                aria-label="Araçlar menüsü"
+                className="oc-liquid-pill oc-specular-tap flex h-8 items-center gap-1.5 rounded-full border px-2.5 sm:px-3 text-[12px] font-medium text-[#E4E4E7] hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0"
+              >
+                <LayoutGrid className="h-3.5 w-3.5 text-[#A1A1AA] shrink-0" />
+                <span>Araçlar</span>
+              </button>
+            </div>
+          </header>
+
+          {/* Tools Popover placed outside transformed <header> so mobile position: fixed aligns cleanly inside viewport */}
+          <AnimatedPopover
+            isOpen={toolsMenuOpen}
+            onClose={() => setToolsMenuOpen(false)}
+            role="menu"
+            ariaLabel="Araçlar"
+            originClassName="origin-top md:origin-top-right"
+            className="oc-liquid-glass fixed left-3 right-3 top-[60px] w-auto max-w-[calc(100vw-24px)] md:absolute md:left-auto md:right-3 md:top-[56px] md:w-[308px] rounded-[16px] border p-2.5"
+          >
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  handleOpenOrchestratorStudio();
+                }}
+                className="flex w-full min-w-0 flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+              >
+                <Bot className="h-4 w-4 text-violet-400 shrink-0" />
+                <span className="text-[12px] font-medium text-zinc-100 leading-tight break-words">
+                  Orkestratör Studio
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => {
-                  if (inspectedSubAgent) {
-                    setInspectedSubAgentId(null);
-                  } else {
-                    setIsFirstLaunchFolderPrompt(false);
-                    setFolderModalOpen(true);
-                  }
+                  setToolsMenuOpen(false);
+                  setWorkspaceDrawerTab('terminal');
+                  setWorkspaceDrawerOpen(true);
                 }}
-                className="truncate text-left text-[14px] font-medium text-zinc-100 hover:text-white transition-colors whitespace-nowrap min-w-0"
-                title={
-                  activeSession
-                    ? activeSession.title
-                    : deviceFolderState.connected
-                      ? deviceFolderState.folderName
-                      : 'Çalışma klasörü seç'
-                }
+                className="flex w-full min-w-0 flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
               >
-                {inspectedSubAgent
-                  ? inspectedSubAgent.agentName
-                  : activeSession
-                    ? activeSession.title
-                    : deviceFolderState.connected
-                      ? deviceFolderState.folderName
-                      : workspaceInfo.name}
+                <Terminal className="h-4 w-4 text-emerald-400 shrink-0" />
+                <span className="text-[12px] font-medium text-zinc-100 leading-tight break-words">
+                  Terminal & Ubuntu
+                </span>
               </button>
-            </div>
 
-            {/* Right: Single Unified ⊞ Araçlar Button & 2-Column Grid Popover */}
-            <div className="relative shrink-0">
               <button
                 type="button"
-                onClick={() => setToolsMenuOpen((v) => !v)}
-                aria-expanded={toolsMenuOpen}
-                aria-label="Araçlar menüsü"
-                className="flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-medium text-zinc-200 hover:bg-white/[0.08] transition-colors whitespace-nowrap"
-                style={{
-                  backgroundColor: toolsMenuOpen ? 'rgba(255,255,255,0.1)' : '#141417',
-                  borderColor: '#26262A',
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  setWorkspaceDrawerTab('diff');
+                  setWorkspaceDrawerOpen(true);
                 }}
+                className="flex w-full min-w-0 flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
               >
-                <LayoutGrid className="h-4 w-4 text-zinc-300 shrink-0" />
-                <span>Araçlar</span>
+                <FileCode2 className="h-4 w-4 text-sky-400 shrink-0" />
+                <span className="text-[12px] font-medium text-zinc-100 leading-tight break-words">
+                  Kod Farkları (Diff)
+                </span>
               </button>
 
-              {toolsMenuOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-30"
-                    onClick={() => setToolsMenuOpen(false)}
-                    aria-hidden="true"
-                  />
-                  <div
-                    role="menu"
-                    aria-label="Araçlar"
-                    className="absolute right-0 top-full z-40 mt-2 w-[308px] max-w-[calc(100vw-24px)] rounded-[16px] border p-2.5 shadow-2xl animate-fadeIn"
-                    style={{ backgroundColor: '#111113', borderColor: '#27272A' }}
-                  >
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          handleOpenOrchestratorStudio();
-                        }}
-                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
-                      >
-                        <Bot className="h-4 w-4 text-violet-400" />
-                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
-                          Orkestratör Studio
-                        </span>
-                      </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  setLivePreviewOpen(true);
+                }}
+                className="flex w-full min-w-0 flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+              >
+                <Globe className="h-4 w-4 text-sky-400 shrink-0" />
+                <span className="text-[12px] font-medium text-zinc-100 leading-tight break-words">
+                  Canlı Önizleme
+                </span>
+              </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          setWorkspaceDrawerTab('terminal');
-                          setWorkspaceDrawerOpen(true);
-                        }}
-                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
-                      >
-                        <Terminal className="h-4 w-4 text-emerald-400" />
-                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
-                          Terminal & Ubuntu
-                        </span>
-                      </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  setUsbModalOpen(true);
+                }}
+                className="flex w-full min-w-0 flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+              >
+                <Usb className="h-4 w-4 text-cyan-400 shrink-0" />
+                <span className="text-[12px] font-medium text-zinc-100 leading-tight break-words">
+                  USB Cihazları
+                </span>
+              </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          setWorkspaceDrawerTab('diff');
-                          setWorkspaceDrawerOpen(true);
-                        }}
-                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
-                      >
-                        <FileCode2 className="h-4 w-4 text-sky-400" />
-                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
-                          Kod Farkları (Diff)
-                        </span>
-                      </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  setSettingsInitialTab('extensions');
+                  setSettingsOpen(true);
+                }}
+                className="flex w-full min-w-0 flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+              >
+                <Puzzle className="h-4 w-4 text-amber-400 shrink-0" />
+                <span className="text-[12px] font-medium text-zinc-100 leading-tight break-words">
+                  GitHub & Eklentiler
+                </span>
+              </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          setUsbModalOpen(true);
-                        }}
-                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
-                      >
-                        <Usb className="h-4 w-4 text-cyan-400" />
-                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
-                          USB Cihazları
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          setSettingsInitialTab('extensions');
-                          setSettingsOpen(true);
-                        }}
-                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
-                      >
-                        <Puzzle className="h-4 w-4 text-amber-400" />
-                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
-                          GitHub & Eklentiler
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          setOpenSkillsSheetSignal((n) => n + 1);
-                        }}
-                        className="flex flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
-                      >
-                        <Sparkles className="h-4 w-4 text-pink-400" />
-                        <span className="text-[12px] font-medium text-zinc-100 leading-tight">
-                          Yetenekler (Skills)
-                        </span>
-                      </button>
-                    </div>
-
-                    <div
-                      className="mt-2 flex items-center justify-between gap-2 border-t pt-2 px-1"
-                      style={{ borderColor: '#27272A' }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          setIsFirstLaunchFolderPrompt(false);
-                          setFolderModalOpen(true);
-                        }}
-                        className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                        <span>Klasör Seç</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsMenuOpen(false);
-                          setSettingsInitialTab('preferences');
-                          setSettingsOpen(true);
-                        }}
-                        className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
-                      >
-                        <Settings className="h-3.5 w-3.5" />
-                        <span>Ayarlar</span>
-                      </button>
-                    </div>
-                  </div>
-                </>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  setOpenSkillsSheetSignal((n) => n + 1);
+                }}
+                className="flex w-full min-w-0 flex-col items-start gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-3 text-left hover:bg-white/[0.08] transition-colors"
+              >
+                <Sparkles className="h-4 w-4 text-pink-400 shrink-0" />
+                <span className="text-[12px] font-medium text-zinc-100 leading-tight break-words">
+                  Yetenekler (Skills)
+                </span>
+              </button>
             </div>
-          </header>
+
+            <div
+              className="mt-2 flex items-center justify-between gap-2 border-t pt-2 px-1"
+              style={{ borderColor: '#27272A' }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  setIsFirstLaunchFolderPrompt(false);
+                  setFolderModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>Klasör Seç</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  setSettingsInitialTab('preferences');
+                  setSettingsOpen(true);
+                }}
+                className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                <span>Ayarlar</span>
+              </button>
+            </div>
+          </AnimatedPopover>
 
           {/* Main Viewport: Welcome Empty State OR Active Session Stream */}
           {!activeSession ? (
-            <main className="flex flex-1 flex-col items-center overflow-y-auto pt-14 pb-6 sm:pb-10">
+            <main className="flex flex-1 flex-col items-center overflow-y-auto pt-14 pb-8 sm:pb-12">
               <div className="my-auto flex w-full flex-col items-center">
-                <div className="mb-6 flex flex-col items-center">
-                  <OpenCodeLogo size="md" />
+                <div className="mb-7 flex flex-col items-center">
+                  <OpenCodeLogo size="lg" />
                 </div>
 
                 <PromptBox
@@ -1682,6 +2771,12 @@ export default function App() {
                   onSlashAction={handleSlashAction}
                   onOpenProvidersSettings={openProvidersSettings}
                   isWelcomeScreen
+                  workspaceName={activeWorkspaceLabel}
+                  workspacePath={activeWorkspacePath}
+                  onSelectWorkspace={() => {
+                    setIsFirstLaunchFolderPrompt(false);
+                    setFolderModalOpen(true);
+                  }}
                   language={preferences.language}
                   spellCheck={preferences.spellCheck}
                   openModelSelectorSignal={openModelSelectorSignal}
@@ -1696,53 +2791,140 @@ export default function App() {
               <main
                 ref={streamScrollRef}
                 onScroll={handleStreamScroll}
-                className="flex-1 overflow-y-auto pt-12"
+                onWheel={handleStreamWheel}
+                onTouchMove={handleStreamTouchMove}
+                className="flex-1 overflow-y-auto pt-12 pb-40"
               >
                 <SessionStream
                   messages={activeSession.messages}
                   inspectedSubAgent={inspectedSubAgent}
+                  isExitingSubAgent={isExitingSubAgent}
                   onInspectSubAgent={(subId) => setInspectedSubAgentId(subId)}
                   onOpenProvidersSettings={openProvidersSettings}
                   models={models}
                   onResolveModelSwitch={handleResolveModelSwitch}
+                  onResolvePermission={handleResolvePermission}
                   onChangeSubAgentConfig={handleChangeSubAgentConfig}
+                  subAgents={activeSubAgents}
+                  onStopSubAgent={handleStopSubAgent}
                   compactMode={preferences.compactMode}
                   showTimestamps={preferences.showTimestamps}
                   codeModeTimeline={preferences.experimentalCodeModeTimeline}
+                  files={virtualFiles}
+                  onOpenFile={(path) => setQuickFileViewerPath(path)}
+                  onNotifyDownload={showDownloadToast}
                 />
               </main>
 
-              <PromptBox
-                input={input}
-                onInputChange={setInput}
-                onSubmit={() => handleSubmitPrompt()}
-                onStop={handleStopStreaming}
-                isStreaming={Boolean(activeSession.isRunning)}
-                mode={mode}
-                onModeChange={setMode}
-                models={models}
-                recentModelKeys={recentModelKeys}
-                selectedModel={selectedModel}
-                onSelectModel={handleSelectModel}
-                reasoningEffort={reasoningEffort}
-                onReasoningEffortChange={setReasoningEffort}
-                connectedProviders={connectedProviders}
-                files={virtualFiles}
-                terminalEntries={terminalEntries}
-                attachments={attachments}
-                onAddAttachment={(item) => setAttachments((prev) => [...prev, item])}
-                onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
-                onSlashAction={handleSlashAction}
-                onOpenProvidersSettings={openProvidersSettings}
-                inspectedSubAgent={inspectedSubAgent}
-                onReturnToParentSession={() => setInspectedSubAgentId(null)}
-                language={preferences.language}
-                spellCheck={preferences.spellCheck}
-                openModelSelectorSignal={openModelSelectorSignal}
-                openSkillsSheetSignal={openSkillsSheetSignal}
-                onOpenOrchestratorStudio={handleOpenOrchestratorStudio}
-                activeOrchestratorWorkerCount={activeOrchestratorWorkerCount}
-              />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20">
+                <div className="pointer-events-auto">
+              {inspectedSubAgent ? (
+                <div
+                  className="oc-liquid-glass mx-auto mb-3 w-[min(820px,calc(100%-24px))] rounded-[16px] border px-3.5 sm:px-4 py-2.5"
+                >
+                  <div className="mx-auto flex w-full max-w-[820px] items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0 font-mono text-[11.5px] text-[#A1A1AA]">
+                      {inspectedSubAgent.status === 'running' ? (
+                        <>
+                          <Zap className="h-3.5 w-3.5 text-amber-400 animate-pulse shrink-0" />
+                          <span className="text-[#E4E4E7] shrink-0">Çalışıyor</span>
+                        </>
+                      ) : inspectedSubAgent.status === 'stopped' ? (
+                        <>
+                          <AlertCircle className="h-3.5 w-3.5 text-[#F87171] shrink-0" />
+                          <span className="text-[#F87171] shrink-0">Durduruldu</span>
+                        </>
+                      ) : inspectedSubAgent.status === 'error' ? (
+                        <>
+                          <AlertCircle className="h-3.5 w-3.5 text-[#F87171] shrink-0" />
+                          <span className="text-[#F87171] shrink-0">Hata</span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5 text-[#22C55E] shrink-0" />
+                          <span className="text-[#22C55E] shrink-0">Tamamlandı</span>
+                        </>
+                      )}
+                      <span className="text-[#52525B] shrink-0">·</span>
+                      <span className="tabular-nums text-[#E4E4E7] shrink-0">
+                        {(() => {
+                          const totalSec =
+                            inspectedSubAgent.status === 'running'
+                              ? subAgentTicker
+                              : inspectedSubAgent.durationSec || 0;
+                          const m = Math.floor(totalSec / 60);
+                          const s = totalSec % 60;
+                          return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
+                        })()}
+                      </span>
+                      <span className="text-[#52525B] shrink-0">·</span>
+                      <span className="text-[#E4E4E7] shrink-0">{inspectedSubAgent.agentName}</span>
+                      <span className="hidden sm:inline text-[#52525B] shrink-0">·</span>
+                      <span className="hidden sm:inline truncate text-[#71717A]">
+                        {inspectedSubAgent.providerName} · {inspectedSubAgent.modelName}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleCloseSubAgentView}
+                      className="inline-flex items-center gap-2 rounded-lg border border-[#27272A] bg-[#1C1C1F] px-3 py-1.5 text-[12px] font-medium text-[#E4E4E7] hover:bg-white/[0.12] transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <span>Ana oturuma dön</span>
+                      <kbd className="hidden sm:inline rounded border border-[#3F3F46] bg-[#09090B] px-1.5 py-0.5 font-mono text-[10px] font-normal text-[#A1A1AA]">
+                        ESC
+                      </kbd>
+                    </button>
+                  </div>
+                </div>
+              ) : activeUserQuestions ? (
+                <InteractiveQuestionWizard
+                  request={activeUserQuestions}
+                  onSubmit={(answers) =>
+                    handleSubmitUserQuestions(activeUserQuestions.requestId, answers)
+                  }
+                  onDismiss={() => handleDismissUserQuestions(activeUserQuestions.requestId)}
+                />
+              ) : (
+                <PromptBox
+                  input={input}
+                  onInputChange={setInput}
+                  onSubmit={() => handleSubmitPrompt()}
+                  onStop={handleStopStreaming}
+                  isStreaming={Boolean(activeSession.isRunning)}
+                  mode={mode}
+                  onModeChange={setMode}
+                  models={models}
+                  recentModelKeys={recentModelKeys}
+                  selectedModel={selectedModel}
+                  onSelectModel={handleSelectModel}
+                  reasoningEffort={reasoningEffort}
+                  onReasoningEffortChange={setReasoningEffort}
+                  connectedProviders={connectedProviders}
+                  files={virtualFiles}
+                  terminalEntries={terminalEntries}
+                  onClearTerminal={() => setTerminalEntries([])}
+                  onStopShell={handleStopStreaming}
+                  attachments={attachments}
+                  onAddAttachment={(item) => setAttachments((prev) => [...prev, item])}
+                  onRemoveAttachment={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
+                  onSlashAction={handleSlashAction}
+                  onOpenProvidersSettings={openProvidersSettings}
+                  subAgents={activeSubAgents}
+                  onInspectSubAgent={(subId) => setInspectedSubAgentId(subId)}
+                  onStopSubAgent={handleStopSubAgent}
+                  language={preferences.language}
+                  spellCheck={preferences.spellCheck}
+                  openModelSelectorSignal={openModelSelectorSignal}
+                  openSkillsSheetSignal={openSkillsSheetSignal}
+                  onOpenOrchestratorStudio={handleOpenOrchestratorStudio}
+                  activeOrchestratorWorkerCount={activeOrchestratorWorkerCount}
+                  contextUsagePercent={liveContext.usagePercent}
+                  isCompactingContext={isCompactingContext}
+                />
+              )}
+                </div>
+              </div>
             </>
           )}
         </div>
@@ -1757,12 +2939,14 @@ export default function App() {
         files={virtualFiles}
         diffItems={sessionDiffItems}
         onSaveFile={(path, content) => {
+          pushUndoCheckpoint(`save · ${path}`, virtualFiles);
           setVirtualFiles((prev) => vfsWriteFile(prev, path, content).files);
           if (isDeviceFolderWritable()) {
             void writeToDeviceFolder(path, content);
           }
         }}
         onCreateFile={(path, content) => {
+          pushUndoCheckpoint(`create · ${path}`, virtualFiles);
           setVirtualFiles((prev) => {
             const next = vfsWriteFile(prev, path, content).files;
             setDeviceFolderState((d) => (d.connected ? { ...d, fileCount: next.length } : d));
@@ -1773,6 +2957,7 @@ export default function App() {
           }
         }}
         onDeleteFile={(path) => {
+          pushUndoCheckpoint(`delete · ${path}`, virtualFiles);
           setVirtualFiles((prev) => {
             const next = prev.filter((f) => f.path !== path);
             setDeviceFolderState((d) => (d.connected ? { ...d, fileCount: next.length } : d));
@@ -1782,13 +2967,59 @@ export default function App() {
             void deleteFromDeviceFolder(path);
           }
         }}
-        onResetWorkspace={() => setVirtualFiles(INITIAL_VIRTUAL_FILES)}
+        onResetWorkspace={() => {
+          pushUndoCheckpoint('reset workspace', virtualFiles);
+          setVirtualFiles(INITIAL_VIRTUAL_FILES);
+        }}
         terminalEntries={terminalEntries}
         onRunTerminalCommand={handleRunTerminalCmd}
         onClearTerminal={() => setTerminalEntries([])}
         executionEnvironment={preferences.executionEnvironment}
         workspacePath={workspaceInfo.path}
         onOpenLinuxWizard={() => setLinuxWizardOpen(true)}
+        undoCount={undoStack.length}
+        redoCount={redoStack.length}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        focusFilePath={workspaceFocus?.path}
+        focusRequestId={workspaceFocus?.reqId}
+      />
+
+      {/* Quick Inline File & Diff Viewer Modal triggered by blue file badges */}
+      <FileQuickViewerModal
+        isOpen={Boolean(quickFileViewerPath)}
+        filePath={quickFileViewerPath}
+        files={virtualFiles}
+        diffItems={sessionDiffItems}
+        onClose={() => setQuickFileViewerPath(null)}
+        onOpenInEditor={(path, tab) => {
+          setWorkspaceFocus({ path, reqId: Date.now() });
+          setWorkspaceDrawerTab(tab);
+          setWorkspaceDrawerOpen(true);
+        }}
+        onOpenLivePreview={() => setLivePreviewOpen(true)}
+        onCreateFile={(path, content) => {
+          pushUndoCheckpoint(`create · ${path}`, virtualFiles);
+          setVirtualFiles((prev) => {
+            const next = vfsWriteFile(prev, path, content).files;
+            setDeviceFolderState((d) => (d.connected ? { ...d, fileCount: next.length } : d));
+            return next;
+          });
+          if (isDeviceFolderWritable()) {
+            void writeToDeviceFolder(path, content);
+          }
+        }}
+      />
+
+      {/* In-App Live Web Preview Drawer */}
+      <LivePreviewDrawer
+        isOpen={livePreviewOpen}
+        onClose={() => setLivePreviewOpen(false)}
+        files={virtualFiles}
+        onFixError={(errText) => {
+          const fixPrompt = `Canlı Önizleme konsolunda şu hata yakalandı; ilgili dosyayı incele ve bu hatayı düzelt:\n\n\`\`\`\n${errText}\n\`\`\``;
+          void handleSubmitPrompt(fixPrompt);
+        }}
       />
 
       {/* Full Settings Modal */}
@@ -1799,7 +3030,7 @@ export default function App() {
         onClearAutoConnect={() => setAutoConnectProviderId(null)}
         onClose={() => setSettingsOpen(false)}
         preferences={preferences}
-        onUpdatePreferences={(patch) => setPreferences((prev) => ({ ...prev, ...patch }))}
+        onUpdatePreferences={updatePreferences}
         connectedProviders={connectedProviders}
         onSaveProviderConfig={(cfg) => {
           setConnectedProviders((prev) => ({ ...prev, [cfg.providerId]: cfg }));
@@ -1838,7 +3069,7 @@ export default function App() {
           Object.values(STORAGE_KEYS).forEach((k) => removePersistentItem(k));
           removePersistentItem('opencode_models_v2');
           clearPersistentPrefs();
-          setPreferences(DEFAULT_PREFERENCES);
+          resetPreferences();
           setConnectedProviders({});
           setDisabledModelKeys([]);
           setCustomModels([]);
@@ -1850,7 +3081,6 @@ export default function App() {
           setTerminalEntries([]);
           setActiveSessionId(null);
           setInspectedSubAgentId(null);
-          setAutoRouterEnabled(true);
           setOrchestratorWorkers(createDefaultOrchestratorWorkers(null));
           setInstalledIntegrations(buildInitialInstalledIntegrations());
           setProjectMemoryMarkdown(DEFAULT_PROJECT_MEMORY_MD);
@@ -1921,13 +3151,14 @@ export default function App() {
         onSaveConfig={handleSaveOrchestratorConfig}
       />
 
-      {/* Background Tasks Overview Popover Modal */}
-      {backgroundModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div
-            className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border p-5 space-y-4 shadow-2xl"
-            style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
-          >
+      {/* Background Tasks Overview Modal */}
+      <AnimatedModal
+        isOpen={backgroundModalOpen}
+        onClose={() => setBackgroundModalOpen(false)}
+        ariaLabel="Arka plan görevleri"
+        className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border p-5 space-y-4 shadow-2xl"
+        style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
+      >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-zinc-100">Arka Plan Görevleri & Alt Ajanlar</h3>
               <button
@@ -1971,9 +3202,21 @@ export default function App() {
                 )
               )}
             </div>
-          </div>
-        </div>
-      )}
+      </AnimatedModal>
+
+      {/* OpenCode v2 Dynamic Bağlam (Context) Analysis Panel */}
+      <ContextPanel
+        isOpen={contextPanelOpen}
+        onClose={() => setContextPanelOpen(false)}
+        session={activeSession}
+        selectedModel={selectedModel}
+        files={virtualFiles}
+        integrations={installedIntegrations}
+        enabledExtensions={preferences.extensions}
+        projectMemoryMarkdown={projectMemoryMarkdown}
+        codeModeEnabled={preferences.experimentalCodeMode !== false}
+        onCompactSession={() => handleSlashAction('/compact')}
+      />
     </div>
   );
 }

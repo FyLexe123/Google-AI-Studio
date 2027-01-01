@@ -9,20 +9,20 @@ interface OpenCodeLogoProps {
  * Pixel-block geometric "opencode" wordmark matching the reference OpenCode desktop UI.
  */
 export const OpenCodeLogo: React.FC<OpenCodeLogoProps> = ({ className = '', size = 'lg' }) => {
-  const width = size === 'lg' ? 304 : 200;
-  const height = size === 'lg' ? 68 : 44;
+  const width = size === 'lg' ? 328 : 228;
+  const height = size === 'lg' ? 74 : 52;
 
   return (
     <svg
       viewBox="0 0 304 68"
       width={width}
       height={height}
-      className={`select-none ${className}`}
+      className={`select-none max-w-[78vw] h-auto ${className}`}
       aria-label="opencode"
       role="img"
     >
-      {/* "open" — softer medium-dark zinc */}
-      <g fill="#2F2F35">
+      {/* "open" — subtle muted dark gray matching OpenCode Desktop v2 */}
+      <g fill="#27272A">
         {/* o */}
         <path d="M8 20h28v28H8V20zm7 7v14h14V27H15z" />
         {/* p */}
@@ -33,8 +33,8 @@ export const OpenCodeLogo: React.FC<OpenCodeLogoProps> = ({ className = '', size
         <path d="M116 20h28v28h-7V27h-14v21h-7V20z" />
       </g>
 
-      {/* "code" — slightly brighter matte charcoal matching reference */}
-      <g fill="#3E3E44" transform="translate(-8, 0)">
+      {/* "code" — slightly lighter charcoal matching OpenCode Desktop v2 */}
+      <g fill="#3F3F46" transform="translate(-8, 0)">
         {/* c */}
         <path d="M160 20h28v7h-21v14h21v7h-28V20z" />
         {/* o */}

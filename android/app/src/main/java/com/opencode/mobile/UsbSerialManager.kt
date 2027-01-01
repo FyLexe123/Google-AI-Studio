@@ -5,10 +5,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.hoho.android.usbserial.driver.CdcAcmSerialDriver
+import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.hoho.android.usbserial.util.SerialInputOutputManager
@@ -32,6 +35,14 @@ class UsbSerialManager(
     private var ioManager: SerialInputOutputManager? = null
     private val serialBuffer = StringBuilder()
 
+    @Volatile
+    private var lastError: String? = null
+
+    @Volatile
+    private var pendingPermissionDeviceName: String? = null
+
+    fun getLastError(): String? = lastError
+
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
@@ -43,7 +54,11 @@ class UsbSerialManager(
                         intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                     }
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    val devName = device?.deviceName ?: ""
+                    val devName = device?.deviceName?.takeIf { it.isNotEmpty() }
+                        ?: pendingPermissionDeviceName
+                        ?: ""
+                    pendingPermissionDeviceName = null
+                    lastError = if (granted) null else "USB cihazı erişim izni reddedildi."
                     onPermissionResult(devName, granted)
                     onDevicesChanged()
                 }
@@ -72,11 +87,16 @@ class UsbSerialManager(
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
+        val receiverFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.RECEIVER_EXPORTED
+        } else {
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        }
         ContextCompat.registerReceiver(
             context,
             usbReceiver,
             filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
+            receiverFlags
         )
     }
 
@@ -132,12 +152,32 @@ class UsbSerialManager(
             .toString()
     }
 
+    private fun resolveDriver(device: UsbDevice): UsbSerialDriver? {
+        UsbSerialProber.getDefaultProber().probeDevice(device)?.let { return it }
+        for (i in 0 until device.interfaceCount) {
+            val intf = device.getInterface(i)
+            if (intf.interfaceClass == UsbConstants.USB_CLASS_CDC_DATA ||
+                intf.interfaceClass == UsbConstants.USB_CLASS_COMM
+            ) {
+                return CdcAcmSerialDriver(device)
+            }
+        }
+        return null
+    }
+
     fun requestPermission(deviceName: String) {
-        val device = usbManager.deviceList[deviceName] ?: return
+        lastError = null
+        val device = usbManager.deviceList[deviceName]
+        if (device == null) {
+            lastError = "USB cihazı bulunamadı veya bağlantısı kesildi."
+            onPermissionResult(deviceName, false)
+            return
+        }
         if (usbManager.hasPermission(device)) {
             onPermissionResult(deviceName, true)
             return
         }
+        pendingPermissionDeviceName = deviceName
         val intent = Intent(actionPermission).apply {
             setPackage(context.packageName)
         }
@@ -146,20 +186,47 @@ class UsbSerialManager(
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val pendingIntent = PendingIntent.getBroadcast(context, 0, intent, flags)
-        usbManager.requestPermission(device, pendingIntent)
+        try {
+            val pendingIntent = PendingIntent.getBroadcast(context, device.deviceId, intent, flags)
+            usbManager.requestPermission(device, pendingIntent)
+        } catch (e: Exception) {
+            pendingPermissionDeviceName = null
+            lastError = "USB izin penceresi açılamadı: ${e.message ?: "bilinmeyen hata"}"
+            onPermissionResult(deviceName, false)
+        }
     }
 
     fun connect(deviceName: String, baudRate: Int): Boolean {
-        val device = usbManager.deviceList[deviceName] ?: return false
-        if (!usbManager.hasPermission(device)) return false
+        lastError = null
+        val device = usbManager.deviceList[deviceName]
+        if (device == null) {
+            lastError = "USB cihazı bağlı değil veya OTG kablosu çıkarıldı."
+            return false
+        }
+        if (!usbManager.hasPermission(device)) {
+            lastError = "USB cihazı için erişim izni verilmemiş."
+            return false
+        }
 
-        val driver = UsbSerialProber.getDefaultProber().probeDevice(device) ?: return false
-        val connection = usbManager.openDevice(device) ?: return false
+        val driver = resolveDriver(device)
+        if (driver == null) {
+            lastError = "Uyumlu seri port sürücüsü bulunamadı (VID: ${toHex4(device.vendorId)}, PID: ${toHex4(device.productId)})."
+            return false
+        }
+        val connection = usbManager.openDevice(device)
+        if (connection == null) {
+            lastError = "USB cihazı açılamadı (openDevice başarısız). Kabloyu çıkarıp tekrar bağlayın."
+            return false
+        }
 
         return try {
             disconnect()
-            val port = driver.ports.firstOrNull() ?: return false
+            val port = driver.ports.firstOrNull()
+            if (port == null) {
+                try { connection.close() } catch (_: Exception) {}
+                lastError = "USB cihazında kullanılabilir seri port kanalı bulunamadı."
+                return false
+            }
             port.open(connection)
             port.setParameters(
                 baudRate,
@@ -167,8 +234,12 @@ class UsbSerialManager(
                 UsbSerialPort.STOPBITS_1,
                 UsbSerialPort.PARITY_NONE
             )
-            port.setDTR(true)
-            port.setRTS(true)
+            try {
+                port.setDTR(true)
+                port.setRTS(true)
+            } catch (_: Exception) {
+                // Some CDC adapters do not support DTR/RTS control lines
+            }
 
             activePort = port
             activeDeviceName = deviceName
@@ -179,8 +250,10 @@ class UsbSerialManager(
             }
             onDevicesChanged()
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            try { connection.close() } catch (_: Exception) {}
             disconnect()
+            lastError = "Seri port bağlantısı açılamadı: ${e.message ?: "bilinmeyen hata"}"
             false
         }
     }

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -12,31 +12,41 @@ import {
   Info,
   KeyRound,
   Keyboard,
-  Link2,
   Palette,
   Plug,
   Plus,
   Puzzle,
+  RotateCcw,
   Search,
   Server,
   SlidersHorizontal,
-  Trash2,
   X,
 } from 'lucide-react';
 import {
   AppPreferences,
   ConnectedProviderConfig,
+  DensityMode,
+  FontSizeScale,
   InstalledIntegration,
   ModelDefinition,
   ProviderDefinition,
   SettingsTabId,
+  ShortcutActionId,
   ThemeId,
 } from '../types/opencode';
-import { KEYBOARD_SHORTCUTS, PROVIDERS_CATALOG, THEME_OPTIONS } from '../data/providersAndModels';
+import {
+  DEFAULT_SHORTCUTS,
+  KEYBOARD_SHORTCUTS,
+  PROVIDERS_CATALOG,
+  SHORTCUT_ACTION_META,
+  THEME_OPTIONS,
+  formatKeyboardEventToCombo,
+} from '../data/providersAndModels';
 import { OpenCodeLogo } from './OpenCodeLogo';
 import { PluginsHub } from './PluginsHub';
 import { formatNumberTr, getModelKey, isProviderConnected } from '../utils/agentLogic';
-import { useTransitionModal } from '../utils/useTransitionModal';
+import { playNotificationChime, triggerHapticFeedback } from '../utils/feedbackNotifier';
+import { AnimatedModal, AnimatedOverlay, AnimatedPopover } from './MotionSystem';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -87,6 +97,40 @@ const SwitchToggle: React.FC<{
   </button>
 );
 
+const SETTINGS_MODEL_ROW_H = 64;
+const SETTINGS_MODEL_OVERSCAN = 6;
+
+const VirtualizedSettingsModelRow = React.memo<{
+  model: ModelDefinition;
+  modelKey: string;
+  isEn: boolean;
+  onToggle: (key: string, model: ModelDefinition) => void;
+}>(({ model, modelKey, isEn, onToggle }) => (
+  <div
+    className="flex items-center justify-between gap-3 sm:gap-4 px-4 border-b"
+    style={{ height: `${SETTINGS_MODEL_ROW_H}px`, borderColor: 'var(--oc-border)' }}
+  >
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center gap-2 min-w-0">
+        <span className="text-[13px] font-medium text-zinc-100 truncate">{model.name}</span>
+        {model.isFree && (
+          <span className="text-[11px] text-emerald-400 shrink-0 whitespace-nowrap">
+            {isEn ? 'Free' : 'Ücretsiz'}
+          </span>
+        )}
+      </div>
+      <div className="font-mono text-[11px] text-zinc-500 truncate">
+        {model.providerName} · {model.id} · {formatNumberTr(model.contextWindow)} {isEn ? 'context' : 'bağlam'}
+      </div>
+    </div>
+    <SwitchToggle
+      checked={model.enabled}
+      onChange={() => onToggle(modelKey, model)}
+      label={`${model.name} etkinleştir`}
+    />
+  </div>
+));
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   initialTab,
@@ -136,12 +180,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [themeQuery, setThemeQuery] = useState('');
   const [modelSearch, setModelSearch] = useState('');
   const [modelProviderFilter, setModelProviderFilter] = useState<string>('popular');
-  const [modelRenderLimit, setModelRenderLimit] = useState<number>(80);
+  const [modelScrollTop, setModelScrollTop] = useState(0);
+  const [modelViewportH, setModelViewportH] = useState(440);
+  const modelViewportRef = useRef<HTMLDivElement>(null);
+  const modelScrollRafRef = useRef<number | null>(null);
   const [shortcutSearch, setShortcutSearch] = useState('');
+  const [editingShortcutId, setEditingShortcutId] = useState<ShortcutActionId | null>(null);
   const [bridgeTestResult, setBridgeTestResult] = useState<string | null>(null);
   const [wsNameDraft, setWsNameDraft] = useState(workspaceName);
   const [wsPathDraft, setWsPathDraft] = useState(workspacePath);
-  const [pairingCode] = useState(() => `OC-${Math.floor(100000 + Math.random() * 900000)}`);
 
   const POPULAR_PROVIDER_IDS = useMemo(
     () =>
@@ -173,8 +220,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (isOpen) {
       setActiveTab(initialTab);
       setThemeMenuOpen(false);
+      setEditingShortcutId(null);
     }
   }, [isOpen, initialTab]);
+
+  React.useEffect(() => {
+    if (!editingShortcutId) return;
+    const onCaptureKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+        setEditingShortcutId(null);
+        return;
+      }
+      const combo = formatKeyboardEventToCombo(e);
+      if (!combo) return;
+      onUpdatePreferences({
+        shortcuts: {
+          ...(preferences.shortcuts ?? DEFAULT_SHORTCUTS),
+          [editingShortcutId]: combo,
+        },
+      });
+      setEditingShortcutId(null);
+      showToast(
+        preferences.language === 'en'
+          ? `Shortcut updated: ${combo}`
+          : `Kısayol güncellendi: ${combo}`
+      );
+    };
+    window.addEventListener('keydown', onCaptureKey, { capture: true });
+    return () => window.removeEventListener('keydown', onCaptureKey, { capture: true });
+  }, [editingShortcutId, preferences.shortcuts, preferences.language, onUpdatePreferences]);
 
   React.useEffect(() => {
     if (isOpen && autoConnectProviderId) {
@@ -207,7 +283,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'projects', label: isEn ? 'Projects' : 'Projeler', group: 'core', icon: <FolderGit2 className="h-3.5 w-3.5" /> },
     { id: 'workspaces', label: isEn ? 'Workspaces' : 'Çalışma alanları', group: 'core', icon: <HardDrive className="h-3.5 w-3.5" /> },
     { id: 'server', label: isEn ? 'Server' : 'Sunucu', group: 'core', icon: <Server className="h-3.5 w-3.5" /> },
-    { id: 'pairing', label: 'Pairing', group: 'core', icon: <Link2 className="h-3.5 w-3.5" /> },
     { id: 'experimental', label: isEn ? 'Experimental' : 'Deneysel', group: 'core', icon: <FlaskConical className="h-3.5 w-3.5" /> },
     { id: 'about', label: isEn ? 'About' : 'Hakkında', group: 'core', icon: <Info className="h-3.5 w-3.5" /> },
   ];
@@ -267,9 +342,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   }, [models, modelSearch, modelProviderFilter, connectedProviders, POPULAR_PROVIDER_IDS]);
 
-  const displayedModels = useMemo(
-    () => filteredModels.slice(0, modelRenderLimit),
-    [filteredModels, modelRenderLimit]
+  const resetModelScroll = useCallback(() => {
+    setModelScrollTop(0);
+    if (modelViewportRef.current) {
+      modelViewportRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (modelScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(modelScrollRafRef.current);
+      }
+    };
+  }, []);
+
+  const totalModelHeight = filteredModels.length * SETTINGS_MODEL_ROW_H;
+  const modelStartIdx = Math.max(
+    0,
+    Math.floor(modelScrollTop / SETTINGS_MODEL_ROW_H) - SETTINGS_MODEL_OVERSCAN
+  );
+  const modelEndIdx = Math.min(
+    filteredModels.length,
+    modelStartIdx + Math.ceil(modelViewportH / SETTINGS_MODEL_ROW_H) + SETTINGS_MODEL_OVERSCAN * 2
+  );
+  const virtualizedModels = useMemo(
+    () => filteredModels.slice(modelStartIdx, modelEndIdx),
+    [filteredModels, modelStartIdx, modelEndIdx]
+  );
+
+  const handleModelsScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const nextTop = e.currentTarget.scrollTop;
+    const nextH = e.currentTarget.clientHeight || 440;
+    if (modelScrollRafRef.current !== null) return;
+    modelScrollRafRef.current = window.requestAnimationFrame(() => {
+      modelScrollRafRef.current = null;
+      setModelScrollTop(nextTop);
+      setModelViewportH(nextH);
+    });
+  };
+
+  const handleToggleVirtualizedModel = useCallback(
+    (key: string, model: ModelDefinition) => {
+      onToggleModel(key);
+      showToast(
+        `${model.name} ${model.enabled ? (isEn ? 'disabled' : 'devre dışı bırakıldı') : isEn ? 'enabled' : 'etkinleştirildi'}.`
+      );
+    },
+    [onToggleModel, isEn]
   );
 
   const filteredAllProviders = useMemo(() => {
@@ -380,18 +500,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const { mounted, active } = useTransitionModal(isOpen, 220);
-
-  if (!mounted) return null;
-
   return (
-    <div
-      role="dialog"
-      aria-label="Ayarlar"
-      aria-modal="true"
-      className={`fixed inset-0 z-50 flex flex-col md:flex-row overflow-hidden transition-all duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] transform ${
-        active ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-[0.98] translate-y-2 pointer-events-none'
-      }`}
+    <AnimatedOverlay
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabel="Ayarlar"
+      className="flex flex-col md:flex-row"
       style={{ backgroundColor: 'var(--oc-bg-canvas)', color: 'var(--oc-text-primary)' }}
     >
       {/* Left Settings Sidebar (Desktop) & Top Horizontal Tabs (Mobile) */}
@@ -435,23 +549,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
-        {/* Mobile horizontal scrollable tab strip */}
+        {/* Mobile horizontal scrollable tab strip with animated active underline */}
         <nav className="flex md:hidden items-center gap-1.5 overflow-x-auto whitespace-nowrap px-3 pb-2.5" aria-label="Ayar sekmeleri">
-          {navItems.map((item) => (
-            <button
-              key={`mob-${item.id}`}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === item.id
-                  ? 'bg-white/[0.1] font-medium text-zinc-100'
-                  : 'text-zinc-400 hover:bg-white/[0.04]'
-              }`}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
+          {navItems.map((item) => {
+            const isTabActive = activeTab === item.id;
+            return (
+              <button
+                key={`mob-${item.id}`}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs whitespace-nowrap shrink-0 transition-colors ${
+                  isTabActive
+                    ? 'bg-white/[0.1] font-medium text-zinc-100'
+                    : 'text-zinc-400 hover:bg-white/[0.04]'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-x-2 -bottom-0.5 h-[2px] rounded-full bg-violet-400 transition-all duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    isTabActive ? 'opacity-100 scale-x-100' : 'opacity-0 scale-x-0'
+                  }`}
+                />
+              </button>
+            );
+          })}
         </nav>
 
         {/* Desktop vertical navigation */}
@@ -503,7 +626,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       {/* Right Settings Content Pane */}
       <main className="flex-1 w-full min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
-        <div className="w-full min-w-0 max-w-full space-y-6 sm:space-y-8">
+        <div key={activeTab} className="w-full min-w-0 max-w-full space-y-6 sm:space-y-8 animate-tab-content">
           {/* PREFERENCES TAB */}
           {activeTab === 'preferences' && (
             <div className="space-y-6">
@@ -539,7 +662,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => onUpdatePreferences({ modelSwitchMode: opt.id })}
+                        onClick={() => {
+                          onUpdatePreferences({ modelSwitchMode: opt.id });
+                          showToast(
+                            isEn
+                              ? `Model switch mode: ${opt.label}`
+                              : `Model değişim modu: ${opt.label}`
+                          );
+                        }}
                         className={`rounded-md px-2.5 py-1.5 sm:py-1 text-center text-xs font-medium transition-colors whitespace-nowrap truncate ${
                           (preferences.modelSwitchMode ?? 'ask') === opt.id
                             ? 'bg-violet-500/25 text-violet-200'
@@ -550,6 +680,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-medium text-zinc-100">
+                      {isEn ? 'Auto Router (Smart Model Routing)' : 'Auto Router (Akıllı Model Yönlendirici)'}
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
+                      {isEn
+                        ? 'Automatically route tasks to optimal models; disable to always keep your selected model'
+                        : 'Görev zorluğuna göre uygun model öner/değiştir; kapatılırsa seçili modelin asla değiştirilmez'}
+                    </div>
+                  </div>
+                  <SwitchToggle
+                    checked={preferences.autoRouterEnabled !== false}
+                    onChange={(val) => {
+                      onUpdatePreferences({ autoRouterEnabled: val });
+                      showToast(
+                        isEn
+                          ? `Auto Router ${val ? 'enabled' : 'disabled'}.`
+                          : `Auto Router ${val ? 'açıldı' : 'kapatıldı'}.`
+                      );
+                    }}
+                    label={isEn ? 'Auto Router' : 'Auto Router'}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-medium text-zinc-100">
+                      {isEn ? 'Automatic Reasoning Effort' : 'Otomatik Akıl Yürütme Eforu'}
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
+                      {isEn
+                        ? 'Dynamically scale reasoning effort when set to Auto; disable to lock Medium effort'
+                        : 'Efor "Otomatik" seçiliyken karmaşıklığa göre düşük/orta/yüksek efor belirler'}
+                    </div>
+                  </div>
+                  <SwitchToggle
+                    checked={preferences.autoEffortEnabled !== false}
+                    onChange={(val) => {
+                      onUpdatePreferences({ autoEffortEnabled: val });
+                      showToast(
+                        isEn
+                          ? `Automatic effort ${val ? 'enabled' : 'disabled'}.`
+                          : `Otomatik efor ${val ? 'açıldı' : 'kapatıldı'}.`
+                      );
+                    }}
+                    label={isEn ? 'Automatic Reasoning Effort' : 'Otomatik Akıl Yürütme Eforu'}
+                  />
                 </div>
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 p-4">
@@ -893,54 +1073,119 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <ChevronDown className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
                     </button>
 
-                    {themeMenuOpen && (
-                      <>
-                        <div className="fixed inset-0 z-20" onClick={() => setThemeMenuOpen(false)} aria-hidden="true" />
-                        <div
-                          className={`absolute left-0 sm:left-auto sm:right-0 z-30 w-full sm:w-56 max-w-[calc(100vw-24px)] max-h-[min(280px,45dvh)] overflow-y-auto rounded-xl border p-1.5 shadow-2xl ${
-                            themeOpenUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-                          }`}
-                          style={{
-                            backgroundColor: 'var(--oc-bg-elevated)',
-                            borderColor: 'var(--oc-border-strong)',
+                    <AnimatedPopover
+                      isOpen={themeMenuOpen}
+                      onClose={() => setThemeMenuOpen(false)}
+                      direction={themeOpenUpward ? 'up' : 'down'}
+                      originClassName={themeOpenUpward ? 'origin-bottom-right' : 'origin-top-right'}
+                      ariaLabel="Tema listesi"
+                      zIndexClass="z-30"
+                      className={`absolute left-0 sm:left-auto sm:right-0 w-full sm:w-56 max-w-[calc(100vw-24px)] max-h-[min(280px,45dvh)] overflow-y-auto rounded-xl border p-1.5 shadow-2xl ${
+                        themeOpenUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                      }`}
+                      style={{
+                        backgroundColor: 'var(--oc-bg-elevated)',
+                        borderColor: 'var(--oc-border-strong)',
+                      }}
+                    >
+                      <div className="flex items-center gap-1.5 border-b px-2 py-1.5 mb-1" style={{ borderColor: 'var(--oc-border)' }}>
+                        <Search className="h-3 w-3 text-zinc-500" />
+                        <input
+                          type="text"
+                          value={themeQuery}
+                          onChange={(e) => setThemeQuery(e.target.value)}
+                          placeholder={isEn ? 'Search themes' : 'Temalarda ara'}
+                          className="w-full bg-transparent text-xs text-zinc-100 outline-none"
+                        />
+                      </div>
+                      {THEME_OPTIONS.filter((t) =>
+                        t.name.toLowerCase().includes(themeQuery.trim().toLowerCase())
+                      ).map((theme) => (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          onClick={() => {
+                            onUpdatePreferences({ theme: theme.id as ThemeId });
+                            setThemeMenuOpen(false);
+                            showToast(`${theme.name} teması uygulandı.`);
                           }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-white/[0.06]"
                         >
-                          <div className="flex items-center gap-1.5 border-b px-2 py-1.5 mb-1" style={{ borderColor: 'var(--oc-border)' }}>
-                            <Search className="h-3 w-3 text-zinc-500" />
-                            <input
-                              type="text"
-                              value={themeQuery}
-                              onChange={(e) => setThemeQuery(e.target.value)}
-                              placeholder={isEn ? 'Search themes' : 'Temalarda ara'}
-                              className="w-full bg-transparent text-xs text-zinc-100 outline-none"
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="h-3 w-3 rounded-sm border border-white/20"
+                              style={{ backgroundColor: theme.previewBg }}
                             />
+                            <span>{theme.name}</span>
                           </div>
-                          {THEME_OPTIONS.filter((t) =>
-                            t.name.toLowerCase().includes(themeQuery.trim().toLowerCase())
-                          ).map((theme) => (
-                            <button
-                              key={theme.id}
-                              type="button"
-                              onClick={() => {
-                                onUpdatePreferences({ theme: theme.id as ThemeId });
-                                setThemeMenuOpen(false);
-                                showToast(`${theme.name} teması uygulandı.`);
-                              }}
-                              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-white/[0.06]"
-                            >
-                              <div className="flex items-center gap-2">
-                                <span
-                                  className="h-3 w-3 rounded-sm border border-white/20"
-                                  style={{ backgroundColor: theme.previewBg }}
-                                />
-                                <span>{theme.name}</span>
-                              </div>
-                              {preferences.theme === theme.id && <Check className="h-3.5 w-3.5 text-violet-400" />}
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    )}
+                          {preferences.theme === theme.id && <Check className="h-3.5 w-3.5 text-violet-400" />}
+                        </button>
+                      ))}
+                    </AnimatedPopover>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'Font size' : 'Yazı boyutu'}</div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
+                      {isEn ? 'Scale chat messages, code blocks, and input text size' : 'Sohbet metni, kod blokları ve giriş kutusu yazı boyutunu ölçekler'}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 rounded-lg border p-0.5 shrink-0" style={{ borderColor: 'var(--oc-border)' }}>
+                    {([
+                      { id: 'sm' as FontSizeScale, label: isEn ? 'Small' : 'Küçük' },
+                      { id: 'md' as FontSizeScale, label: isEn ? 'Normal' : 'Normal' },
+                      { id: 'lg' as FontSizeScale, label: isEn ? 'Large' : 'Büyük' },
+                    ]).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onUpdatePreferences({ fontSizeScale: opt.id });
+                          showToast(isEn ? `Font size: ${opt.label}` : `Yazı boyutu: ${opt.label}`);
+                        }}
+                        className={`rounded-md px-3 py-1.5 sm:py-1 text-center text-xs font-medium transition-colors whitespace-nowrap ${
+                          (preferences.fontSizeScale ?? 'md') === opt.id
+                            ? 'bg-white/[0.12] text-zinc-100'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-medium text-zinc-100">{isEn ? 'UI density' : 'Arayüz yoğunluğu'}</div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
+                      {isEn ? 'Adjust message bubble spacing, padding, and menu density' : 'Mesaj balonu aralığını, iç dolguyu ve menü sıkılığını ayarlar'}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 rounded-lg border p-0.5 shrink-0" style={{ borderColor: 'var(--oc-border)' }}>
+                    {([
+                      { id: 'compact' as DensityMode, label: isEn ? 'Compact' : 'Kompakt' },
+                      { id: 'normal' as DensityMode, label: isEn ? 'Normal' : 'Normal' },
+                      { id: 'spacious' as DensityMode, label: isEn ? 'Spacious' : 'Geniş' },
+                    ]).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          onUpdatePreferences({ density: opt.id, compactMode: opt.id === 'compact' });
+                          showToast(isEn ? `Density: ${opt.label}` : `Arayüz yoğunluğu: ${opt.label}`);
+                        }}
+                        className={`rounded-md px-3 py-1.5 sm:py-1 text-center text-xs font-medium transition-colors whitespace-nowrap ${
+                          (preferences.density ?? (preferences.compactMode ? 'compact' : 'normal')) === opt.id
+                            ? 'bg-white/[0.12] text-zinc-100'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1008,6 +1253,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     label={isEn ? 'Reduce motion' : 'Hareketi azalt'}
                   />
                 </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-medium text-zinc-100">
+                      {isEn ? 'Liquid Glass Effects' : 'Liquid Glass Efektleri'}
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
+                      {isEn
+                        ? 'Control translucent glass blur and edge light refraction to save battery'
+                        : 'Pil tasarrufu için yarı saydam sıvı cam bulanıklığını ve kenar ışık kırılmasını ayarlayın'}
+                    </div>
+                  </div>
+                  <select
+                    value={preferences.liquidGlassMode ?? 'full'}
+                    onChange={(e) => {
+                      const val = e.target.value as 'full' | 'light' | 'off';
+                      onUpdatePreferences({ liquidGlassMode: val });
+                      const label =
+                        val === 'full'
+                          ? isEn ? 'Full' : 'Tam'
+                          : val === 'light'
+                            ? isEn ? 'Light' : 'Hafif'
+                            : isEn ? 'Off' : 'Kapalı';
+                      showToast(
+                        isEn
+                          ? `Liquid Glass set to ${label}.`
+                          : `Liquid Glass efektleri: ${label}.`
+                      );
+                    }}
+                    aria-label={isEn ? 'Liquid Glass Effects' : 'Liquid Glass Efektleri'}
+                    className="w-full sm:w-auto min-w-0 rounded-lg border bg-black/40 px-3 py-2 sm:py-1.5 text-xs text-zinc-200 outline-none shrink-0"
+                    style={{ borderColor: 'var(--oc-border-strong)' }}
+                  >
+                    <option value="full">{isEn ? 'Full (Glass + Refraction)' : 'Tam (Cam + Işık Kırılması)'}</option>
+                    <option value="light">{isEn ? 'Light (Battery Friendly)' : 'Hafif (Pil Dostu)'}</option>
+                    <option value="off">{isEn ? 'Off (Solid High FPS)' : 'Kapalı (Düz / Max Pil)'}</option>
+                  </select>
+                </div>
               </div>
             </div>
           )}
@@ -1073,6 +1356,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </div>
                 ))}
+
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-medium text-zinc-100">
+                      {isEn ? 'Haptic vibration' : 'Dokunsal titreşim'}
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
+                      {isEn
+                        ? 'Trigger short device vibration (50ms) on agent completion or alerts'
+                        : 'Ajan tamamlandığında, izin veya soru istendiğinde cihazı hafifçe titretir'}
+                    </div>
+                  </div>
+                  <SwitchToggle
+                    checked={preferences.hapticEnabled !== false}
+                    onChange={(val) => {
+                      onUpdatePreferences({ hapticEnabled: val });
+                      if (val) triggerHapticFeedback(true, 50);
+                      showToast(
+                        isEn
+                          ? `Haptic vibration ${val ? 'enabled' : 'disabled'}.`
+                          : `Titreşim uyarısı ${val ? 'açıldı' : 'kapatıldı'}.`
+                      );
+                    }}
+                    label={isEn ? 'Haptic vibration' : 'Dokunsal titreşim'}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-medium text-zinc-100">
+                      {isEn ? 'Sound chime' : 'Sesli uyarı'}
+                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">
+                      {isEn
+                        ? 'Play a subtle tone when a task finishes or needs approval'
+                        : 'Görev bittiğinde veya onay gerektiğinde hafif bir bildirim sesi çalar'}
+                    </div>
+                  </div>
+                  <SwitchToggle
+                    checked={Boolean(preferences.soundEnabled)}
+                    onChange={(val) => {
+                      onUpdatePreferences({ soundEnabled: val });
+                      if (val) playNotificationChime(true, 'done');
+                      showToast(
+                        isEn
+                          ? `Sound chime ${val ? 'enabled' : 'disabled'}.`
+                          : `Sesli uyarı ${val ? 'açıldı' : 'kapatıldı'}.`
+                      );
+                    }}
+                    label={isEn ? 'Sound chime' : 'Sesli uyarı'}
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -1080,9 +1415,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* SHORTCUTS TAB */}
           {activeTab === 'shortcuts' && (
             <div className="space-y-6">
-              <div>
-                <h2 className="text-xl font-semibold text-zinc-100">Klavye kısayolları</h2>
-                <p className="mt-1 text-[13px] text-zinc-500">Yaygın eylemlerin kısayol tuşları</p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-semibold text-zinc-100">
+                    {isEn ? 'Keyboard shortcuts' : 'Klavye kısayolları'}
+                  </h2>
+                  <p className="mt-1 text-[13px] text-zinc-500">
+                    {isEn
+                      ? 'Click any shortcut badge to record a new key combination'
+                      : 'Değiştirmek istediğiniz kısayol kutusuna tıklayıp yeni tuş kombinasyonuna basın'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdatePreferences({ shortcuts: { ...DEFAULT_SHORTCUTS } });
+                    setEditingShortcutId(null);
+                    showToast(isEn ? 'Shortcuts reset to defaults.' : 'Kısayollar varsayılanlara döndürüldü.');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.06]"
+                  style={{ borderColor: 'var(--oc-border-strong)' }}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{isEn ? 'Reset defaults' : 'Varsayılanlara Sıfırla'}</span>
+                </button>
               </div>
 
               <div
@@ -1094,7 +1450,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="text"
                   value={shortcutSearch}
                   onChange={(e) => setShortcutSearch(e.target.value)}
-                  placeholder="Kısayol ara"
+                  placeholder={isEn ? 'Search shortcuts' : 'Kısayol ara'}
                   className="w-full bg-transparent text-xs text-zinc-100 outline-none"
                 />
               </div>
@@ -1103,6 +1459,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="divide-y rounded-xl border"
                 style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
               >
+                {SHORTCUT_ACTION_META.filter((s) =>
+                  (isEn ? s.labelEn : s.label).toLowerCase().includes(shortcutSearch.trim().toLowerCase())
+                ).map((s) => {
+                  const isRecording = editingShortcutId === s.id;
+                  const combo = preferences.shortcuts?.[s.id] ?? DEFAULT_SHORTCUTS[s.id];
+                  return (
+                    <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-3 text-[13px]">
+                      <div className="min-w-0 flex-1">
+                        <span className="text-zinc-200">{isEn ? s.labelEn : s.label}</span>
+                        <span className="ml-1.5 text-[11px] text-zinc-500 whitespace-nowrap">· {s.category}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingShortcutId((prev) => (prev === s.id ? null : s.id))}
+                        className={`shrink-0 whitespace-nowrap rounded border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                          isRecording
+                            ? 'border-violet-400 bg-violet-500/20 text-violet-200 animate-pulse'
+                            : 'border-zinc-700 bg-black/50 text-zinc-200 hover:border-violet-500/60 hover:text-white'
+                        }`}
+                        title={isEn ? 'Click to rebind' : 'Değiştirmek için tıklayın'}
+                      >
+                        {isRecording ? (isEn ? 'Press keys...' : 'Tuşa basın...') : combo}
+                      </button>
+                    </div>
+                  );
+                })}
                 {KEYBOARD_SHORTCUTS.filter((s) =>
                   s.label.toLowerCase().includes(shortcutSearch.trim().toLowerCase())
                 ).map((s) => (
@@ -1111,7 +1493,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <span className="text-zinc-200">{s.label}</span>
                       <span className="ml-1.5 text-[11px] text-zinc-500 whitespace-nowrap">· {s.category}</span>
                     </div>
-                    <kbd className="shrink-0 whitespace-nowrap rounded border border-zinc-700 bg-black/50 px-2 py-0.5 font-mono text-[11px] text-zinc-300">
+                    <kbd className="shrink-0 whitespace-nowrap rounded border border-zinc-700 bg-black/50 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
                       {s.keys}
                     </kbd>
                   </div>
@@ -1320,7 +1702,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={modelSearch}
                     onChange={(e) => {
                       setModelSearch(e.target.value);
-                      setModelRenderLimit(80);
+                      resetModelScroll();
                     }}
                     placeholder={isEn ? 'Search models or providers...' : 'Model veya sağlayıcı ara...'}
                     className="w-full min-w-0 bg-transparent text-xs text-zinc-100 outline-none"
@@ -1330,7 +1712,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   value={modelProviderFilter}
                   onChange={(e) => {
                     setModelProviderFilter(e.target.value);
-                    setModelRenderLimit(80);
+                    resetModelScroll();
                   }}
                   aria-label="Sağlayıcı filtresi"
                   className="w-full min-w-0 sm:w-52 rounded-lg border bg-black/40 px-3 py-2 text-xs text-zinc-200 outline-none shrink-0"
@@ -1351,63 +1733,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span>
                   {formatNumberTr(filteredModels.length)} {isEn ? 'models matched' : 'model listeleniyor'}
                 </span>
-                {filteredModels.length > displayedModels.length && (
+                {filteredModels.length > 0 && (
                   <span>
-                    {isEn ? `Showing first ${displayedModels.length}` : `İlk ${displayedModels.length} gösteriliyor`}
+                    {isEn ? 'Virtualized 120Hz list' : 'Sanal liste (yalnızca görünür satırlar)'}
                   </span>
                 )}
               </div>
 
               <div
-                className="divide-y rounded-xl border"
-                style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
+                ref={modelViewportRef}
+                onScroll={handleModelsScroll}
+                className="rounded-xl border overflow-y-auto"
+                style={{
+                  borderColor: 'var(--oc-border)',
+                  backgroundColor: 'var(--oc-bg-elevated)',
+                  maxHeight: 'min(440px, 55dvh)',
+                }}
               >
-                {displayedModels.length === 0 ? (
+                {filteredModels.length === 0 ? (
                   <div className="px-4 py-6 text-center text-xs text-zinc-500">
                     {isEn ? 'No matching models found.' : 'Eşleşen model bulunamadı.'}
                   </div>
                 ) : (
-                  displayedModels.map((model) => {
-                    const key = getModelKey(model);
-                    return (
-                      <div key={key} className="flex items-center justify-between gap-3 sm:gap-4 px-4 py-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="text-[13px] font-medium text-zinc-100 truncate">{model.name}</span>
-                            {model.isFree && <span className="text-[11px] text-emerald-400 shrink-0 whitespace-nowrap">Ücretsiz</span>}
-                          </div>
-                          <div className="font-mono text-[11px] text-zinc-500 truncate">
-                            {model.providerName} · {model.id} · {formatNumberTr(model.contextWindow)} bağlam
-                          </div>
-                        </div>
-                        <SwitchToggle
-                          checked={model.enabled}
-                          onChange={() => {
-                            onToggleModel(key);
-                            showToast(
-                              `${model.name} ${model.enabled ? (isEn ? 'disabled' : 'devre dışı bırakıldı') : isEn ? 'enabled' : 'etkinleştirildi'}.`
-                            );
-                          }}
-                          label={`${model.name} etkinleştir`}
-                        />
-                      </div>
-                    );
-                  })
+                  <div className="relative w-full" style={{ height: `${totalModelHeight}px` }}>
+                    <div
+                      className="absolute inset-x-0 top-0 will-change-transform"
+                      style={{
+                        transform: `translate3d(0, ${modelStartIdx * SETTINGS_MODEL_ROW_H}px, 0)`,
+                      }}
+                    >
+                      {virtualizedModels.map((model) => {
+                        const key = getModelKey(model);
+                        return (
+                          <VirtualizedSettingsModelRow
+                            key={key}
+                            model={model}
+                            modelKey={key}
+                            isEn={isEn}
+                            onToggle={handleToggleVirtualizedModel}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
-
-              {filteredModels.length > displayedModels.length && (
-                <button
-                  type="button"
-                  onClick={() => setModelRenderLimit((prev) => prev + 100)}
-                  className="w-full rounded-lg border py-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.05] transition-colors"
-                  style={{ borderColor: 'var(--oc-border-strong)' }}
-                >
-                  {isEn
-                    ? `Show more (${formatNumberTr(filteredModels.length - displayedModels.length)} remaining)`
-                    : `Daha fazla model göster (${formatNumberTr(filteredModels.length - displayedModels.length)} kaldı)`}
-                </button>
-              )}
             </div>
           )}
 
@@ -1651,71 +2021,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
-          {/* PAIRING TAB */}
-          {activeTab === 'pairing' && (
-            <div className="space-y-6">
-              <div>
-                <h2 className="text-xl font-semibold text-zinc-100">Pairing</h2>
-                <p className="mt-1 text-[13px] text-zinc-500">
-                  Başka bir cihazı OpenCode oturumunuza eşleştirin
-                </p>
-              </div>
-              <div
-                className="divide-y rounded-xl border"
-                style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
-              >
-                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13.5px] font-medium text-zinc-100">Cihaz eşleştirme kodu</div>
-                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">Başka bir cihazdan bağlanmak için</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(pairingCode);
-                      showToast('Eşleştirme kodu kopyalandı.');
-                    }}
-                    className="shrink-0 whitespace-nowrap rounded-lg border border-zinc-700 bg-black/50 px-3 py-1.5 font-mono text-xs text-zinc-100 hover:bg-white/[0.06]"
-                    title="Kopyalamak için tıklayın"
-                  >
-                    {pairingCode}
-                  </button>
-                </div>
-                <div className="flex items-center justify-between gap-3 sm:gap-4 p-4">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13.5px] font-medium text-zinc-100">Uzaktan erişim</div>
-                    <div className="mt-0.5 text-xs text-zinc-500 leading-relaxed">Eşleştirilmiş cihazların yerel sunucuya bağlanmasına izin ver</div>
-                  </div>
-                  <SwitchToggle
-                    checked={Boolean(preferences.pairingRemoteAccess)}
-                    onChange={(val) => {
-                      onUpdatePreferences({ pairingRemoteAccess: val });
-                      showToast(`Uzaktan erişim ${val ? 'açıldı' : 'kapatıldı'}.`);
-                    }}
-                    label="Uzaktan erişim"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* EXPERIMENTAL TAB */}
           {activeTab === 'experimental' && (
             <div className="space-y-6">
               <div>
                 <h2 className="text-xl font-semibold text-zinc-100">Deneysel</h2>
-                <p className="mt-1 text-[13px] text-zinc-500">Deneysel özellikleri deneyin</p>
+                <p className="mt-1 text-[13px] text-zinc-500">Çalışma motorunu doğrudan etkileyen deneysel özellikler</p>
               </div>
               <div
                 className="divide-y rounded-xl border"
                 style={{ borderColor: 'var(--oc-border)', backgroundColor: 'var(--oc-bg-elevated)' }}
               >
                 {[
-                  { key: 'experimentalMcpApps' as const, title: 'MCP Apps', desc: 'Araç çağrılarında etkileşimli MCP bileşenlerini göster' },
-                  { key: 'experimentalCodeModeTimeline' as const, title: 'Yeni Code Mode zaman çizelgesi', desc: 'Gelişmiş satır içi araç rozetleri ve alt ajan tabloları' },
-                  { key: 'experimentalModelRoles' as const, title: 'Model rolleri', desc: 'Alt ajanlar ve planlama için ayrı model atamaları' },
-                  { key: 'experimentalSources' as const, title: 'Sources', desc: 'Okunan ve aranan dosyaları kaynak kartı olarak göster' },
-                  { key: 'experimentalUnifiedSearch' as const, title: 'Birleşik arama', desc: 'Oturumlar, projeler ve dosyalar için tek komut arama penceresi' },
+                  { key: 'experimentalCodeMode' as const, title: 'Code Mode Motoru', desc: 'Çoklu dosya okuma, arama ve düzenleme işlemlerini tek birleşik betikte çalıştırarak bağlamı korur; kapatılırsa ajanlar tekil araçları kullanır' },
+                  { key: 'experimentalCodeModeTimeline' as const, title: 'Yeni Code Mode zaman çizelgesi', desc: 'Gelişmiş satır içi araç rozetleri ve genişletilebilir işlem detayları' },
                 ].map((item) => (
                   <div key={item.key} className="flex items-center justify-between gap-3 sm:gap-4 p-4">
                     <div className="min-w-0 flex-1">
@@ -1752,12 +2071,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </main>
 
       {/* All Providers Search Directory Modal */}
-      {showAllProvidersModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4">
-          <div
-            className="flex w-full max-w-lg flex-col rounded-xl border shadow-2xl max-h-[calc(100dvh-2rem)]"
-            style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
-          >
+      <AnimatedModal
+        isOpen={showAllProvidersModal}
+        onClose={() => setShowAllProvidersModal(false)}
+        zIndexClass="z-[60]"
+        ariaLabel="Tüm sağlayıcılar"
+        className="flex w-full max-w-lg flex-col rounded-xl border shadow-2xl max-h-[calc(100dvh-2rem)]"
+        style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
+      >
             <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--oc-border)' }}>
               <span className="text-sm font-semibold text-zinc-100">
                 {isEn
@@ -1819,18 +2140,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+      </AnimatedModal>
 
       {/* Provider API Key Connect Dialog */}
-      {connectTarget && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4">
-          <form
-            onSubmit={handleSaveConnect}
-            className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border p-5 shadow-2xl space-y-4"
-            style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
-          >
+      <AnimatedModal
+        isOpen={Boolean(connectTarget)}
+        onClose={() => {
+          setConnectTarget(null);
+          setConnectError(null);
+        }}
+        zIndexClass="z-[60]"
+        ariaLabel="Sağlayıcı bağla"
+        className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border shadow-2xl"
+        style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
+      >
+        {connectTarget && (
+          <form onSubmit={handleSaveConnect} className="p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-violet-400" />
@@ -1899,17 +2224,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </AnimatedModal>
 
       {/* Custom Model Modal */}
-      {customModelOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4">
-          <form
-            onSubmit={handleCreateCustomModel}
-            className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border p-5 shadow-2xl space-y-4"
-            style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
-          >
+      <AnimatedModal
+        isOpen={customModelOpen}
+        onClose={() => setCustomModelOpen(false)}
+        zIndexClass="z-[60]"
+        ariaLabel="Özel model ekle"
+        className="w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border shadow-2xl"
+        style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
+      >
+          <form onSubmit={handleCreateCustomModel} className="p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-zinc-100">Özel Model Ekle</h3>
               <button type="button" onClick={() => setCustomModelOpen(false)} className="text-zinc-400">
@@ -1998,8 +2325,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </AnimatedModal>
 
       {/* Action Confirmation Toast */}
       {actionToast && (
@@ -2015,6 +2341,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <span className="truncate">{actionToast}</span>
         </div>
       )}
-    </div>
+    </AnimatedOverlay>
   );
 };

@@ -8,7 +8,10 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -19,13 +22,13 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
@@ -47,8 +50,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val ignoredDirs = setOf(
-        "node_modules", ".git", "dist", "build", ".next",
-        ".gradle", "__pycache__", ".venv", "venv", ".cache"
+        "node_modules", ".git", ".opencode", "dist", "build", ".next",
+        ".gradle", "__pycache__", ".venv", "venv", ".cache", ".idea", ".vscode",
+        "coverage", "out", "target"
     )
 
     private val textExtRegex = Regex(
@@ -172,6 +176,7 @@ class MainActivity : AppCompatActivity() {
             addJavascriptInterface(AndroidLinuxBridge(), "AndroidLinux")
             addJavascriptInterface(AndroidWebBridge(), "AndroidWeb")
             addJavascriptInterface(AndroidPrefsBridge(), "AndroidPrefs")
+            addJavascriptInterface(AndroidSystemBridge(), "AndroidSystem")
             loadUrl("https://appassets.androidplatform.net/assets/index.html")
         }
 
@@ -208,17 +213,29 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                webView.evaluateJavascript(
+                    "(function(){try{return window.__handleAndroidBackPress ? Boolean(window.__handleAndroidBackPress()) : false;}catch(e){return false;}})();"
+                ) { rawResult ->
+                    if (rawResult == "true") return@evaluateJavascript
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
                 }
             }
         })
     }
 
     override fun onDestroy() {
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            stopService(Intent(this, AgentForegroundService::class.java))
+        } catch (_: Exception) {
+            // ignore cleanup errors
+        }
         usbSerialManager.unregister()
         webView.destroy()
         super.onDestroy()
@@ -248,6 +265,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class AndroidSAFBridge {
+
+        @Volatile
+        private var lastSafError: String? = null
+
+        private fun inferMimeType(fileName: String): String {
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            return when (ext) {
+                "ts", "tsx", "jsx", "mjs", "cjs" -> "text/plain"
+                "kt", "kts", "java", "py", "rs", "go", "c", "cpp", "h", "sh", "yaml", "yml", "toml", "md", "env" -> "text/plain"
+                "json" -> "application/json"
+                "html", "htm" -> "text/html"
+                "css", "scss" -> "text/css"
+                "js" -> "application/javascript"
+                "svg" -> "image/svg+xml"
+                "xml" -> "application/xml"
+                else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "text/plain"
+            }
+        }
+
+        private fun writeBytesCleanly(target: DocumentFile, bytes: ByteArray): Boolean {
+            val modes = listOf("rwt", "wt", "w")
+            for (mode in modes) {
+                try {
+                    val stream = contentResolver.openOutputStream(target.uri, mode) ?: continue
+                    stream.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    // Verify no stale trailing bytes remained if provider ignored truncate on "w"
+                    if (mode == "w" && target.length() > bytes.size.toLong()) {
+                        return false
+                    }
+                    return true
+                } catch (_: Exception) {
+                    // try next mode
+                }
+            }
+            return false
+        }
+
+        @JavascriptInterface
+        fun getLastError(): String? = lastSafError
 
         @JavascriptInterface
         fun openFolderPicker() {
@@ -280,16 +339,169 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun verifyAndInitWorkspace(treeUriStr: String): String {
+            lastSafError = null
+            val out = JSONObject()
+            return try {
+                val uri = Uri.parse(treeUriStr)
+                val treeDocId = try {
+                    DocumentsContract.getTreeDocumentId(uri) ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+                val root = DocumentFile.fromTreeUri(this@MainActivity, uri)
+                val isRootDownload =
+                    treeDocId.equals("primary:Download", ignoreCase = true) ||
+                        treeDocId.equals("primary:Downloads", ignoreCase = true) ||
+                        treeDocId.endsWith(":Download", ignoreCase = true) ||
+                        treeDocId.endsWith(":Downloads", ignoreCase = true)
+
+                if (root == null || !root.exists() || !root.isDirectory || !root.canWrite()) {
+                    val msg = if (isRootDownload) {
+                        "Android güvenliği gereği ana Download klasörüne yazılamaz; lütfen içinde yeni bir klasör açıp onu seçin."
+                    } else {
+                        "Seçilen klasöre yazma izni alınamadı; lütfen içinde yeni bir alt klasör açıp onu seçin."
+                    }
+                    lastSafError = msg
+                    return out.put("ok", false)
+                        .put("isRootDownload", isRootDownload)
+                        .put("error", msg)
+                        .toString()
+                }
+
+                val opencodeDir = root.findFile(".opencode") ?: root.createDirectory(".opencode")
+                if (opencodeDir == null || !opencodeDir.isDirectory || !opencodeDir.canWrite()) {
+                    val msg = if (isRootDownload) {
+                        "Android güvenliği gereği ana Download klasörüne yazılamaz; lütfen içinde yeni bir klasör açıp onu seçin."
+                    } else {
+                        "Çalışma klasöründe .opencode dizini oluşturulamadı; lütfen başka bir klasör seçin."
+                    }
+                    lastSafError = msg
+                    return out.put("ok", false)
+                        .put("isRootDownload", isRootDownload)
+                        .put("error", msg)
+                        .toString()
+                }
+
+                // Real write + verify + cleanup test inside .opencode/.write_test
+                opencodeDir.findFile(".write_test")?.delete()
+                val probe = opencodeDir.createFile("text/plain", ".write_test")
+                val testBytes = "ok_${System.currentTimeMillis()}".toByteArray(StandardCharsets.UTF_8)
+                val wrote = probe != null && writeBytesCleanly(probe, testBytes)
+                val readBackOk = if (wrote && probe != null) {
+                    try {
+                        val text = contentResolver.openInputStream(probe.uri)?.use { stream ->
+                            BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).readText()
+                        } ?: ""
+                        text.startsWith("ok_")
+                    } catch (_: Exception) {
+                        false
+                    }
+                } else {
+                    false
+                }
+                try {
+                    probe?.delete()
+                } catch (_: Exception) {
+                    // ignore cleanup error
+                }
+
+                if (!wrote || !readBackOk) {
+                    val msg = if (isRootDownload) {
+                        "Android güvenliği gereği ana Download klasörüne yazılamaz; lütfen içinde yeni bir klasör açıp onu seçin."
+                    } else {
+                        "Klasör yazma testi başarısız oldu; lütfen Download içinde yeni bir klasör açıp onu seçin."
+                    }
+                    lastSafError = msg
+                    return out.put("ok", false)
+                        .put("isRootDownload", isRootDownload)
+                        .put("error", msg)
+                        .toString()
+                }
+
+                out.put("ok", true)
+                    .put("isRootDownload", false)
+                    .toString()
+            } catch (e: Exception) {
+                val msg = e.message ?: "Klasör yazma testi başarısız oldu."
+                lastSafError = msg
+                out.put("ok", false)
+                    .put("isRootDownload", false)
+                    .put("error", msg)
+                    .toString()
+            }
+        }
+
+        @JavascriptInterface
         fun listFiles(treeUriStr: String): String {
             val arr = JSONArray()
             try {
-                val root = DocumentFile.fromTreeUri(this@MainActivity, Uri.parse(treeUriStr))
-                    ?: return arr.toString()
-                scanDir(root, "", arr)
+                val treeUri = Uri.parse(treeUriStr)
+                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                if (!scanTreeFast(treeUri, rootDocId, "", arr)) {
+                    val root = DocumentFile.fromTreeUri(this@MainActivity, treeUri)
+                        ?: return arr.toString()
+                    scanDir(root, "", arr)
+                }
             } catch (_: Exception) {
-                // return partial or empty array
+                try {
+                    val root = DocumentFile.fromTreeUri(this@MainActivity, Uri.parse(treeUriStr))
+                        ?: return arr.toString()
+                    scanDir(root, "", arr)
+                } catch (_: Exception) {
+                    // return partial or empty array
+                }
             }
             return arr.toString()
+        }
+
+        private fun scanTreeFast(treeUri: Uri, parentDocId: String, prefix: String, out: JSONArray): Boolean {
+            if (out.length() >= maxFiles) return true
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+            )
+            val entries = mutableListOf<Triple<String, String, Boolean>>()
+            val filesToAdd = mutableListOf<String>()
+            val cursor = contentResolver.query(childrenUri, projection, null, null, null) ?: return false
+            cursor.use { c ->
+                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                if (idIdx < 0 || nameIdx < 0 || mimeIdx < 0) return false
+                while (c.moveToNext()) {
+                    val docId = c.getString(idIdx) ?: continue
+                    val name = c.getString(nameIdx) ?: continue
+                    val mime = c.getString(mimeIdx) ?: ""
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    if (isDir) {
+                        if (ignoredDirs.contains(name)) continue
+                        entries.add(Triple(docId, name, true))
+                    } else {
+                        if (!isReadableTextFile(name)) continue
+                        val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                        if (size > maxFileBytes) continue
+                        val relPath = if (prefix.isEmpty()) name else "$prefix/$name"
+                        filesToAdd.add(relPath)
+                    }
+                }
+            }
+            filesToAdd.sort()
+            for (rel in filesToAdd) {
+                if (out.length() >= maxFiles) break
+                out.put(JSONObject().put("path", rel))
+            }
+            entries.sortBy { it.second }
+            for ((docId, name, _) in entries) {
+                if (out.length() >= maxFiles) break
+                val nextPrefix = if (prefix.isEmpty()) name else "$prefix/$name"
+                scanTreeFast(treeUri, docId, nextPrefix, out)
+            }
+            return true
         }
 
         private fun scanDir(dir: DocumentFile, prefix: String, out: JSONArray) {
@@ -324,49 +536,94 @@ class MainActivity : AppCompatActivity() {
                 contentResolver.openInputStream(file.uri)?.use { stream ->
                     BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).readText()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastSafError = e.message ?: "Dosya okunamadı."
                 null
             }
         }
 
         @JavascriptInterface
         fun writeFile(treeUriStr: String, relativePath: String, content: String): Boolean {
+            lastSafError = null
             return try {
                 val root = DocumentFile.fromTreeUri(this@MainActivity, Uri.parse(treeUriStr))
-                    ?: return false
-                val segments = normalizeSegments(relativePath)
-                if (segments.isEmpty()) return false
-                val parent = findOrCreateParent(root, segments, create = true) ?: return false
-                val fileName = segments.last()
-                val existing = parent.findFile(fileName)
-                val target = if (existing != null && existing.isFile) {
-                    existing
-                } else {
-                    parent.createFile("application/octet-stream", fileName) ?: return false
+                if (root == null) {
+                    lastSafError = "Seçili SAF klasörüne erişilemiyor."
+                    return false
                 }
-                contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-                    OutputStreamWriter(out, StandardCharsets.UTF_8).use { writer ->
-                        writer.write(content)
-                        writer.flush()
+                if (!root.canWrite()) {
+                    lastSafError = "Seçili klasör salt okunur; yazma izni bulunmuyor."
+                    return false
+                }
+                val segments = normalizeSegments(relativePath)
+                if (segments.isEmpty()) {
+                    lastSafError = "Geçersiz dosya yolu."
+                    return false
+                }
+                val parent = findOrCreateParent(root, segments, create = true)
+                if (parent == null) {
+                    lastSafError = "Alt klasör oluşturulamadı: ${segments.dropLast(1).joinToString("/")}"
+                    return false
+                }
+                val fileName = segments.last()
+                val mime = inferMimeType(fileName)
+                val bytes = content.toByteArray(StandardCharsets.UTF_8)
+                val existing = parent.findFile(fileName)
+                if (existing != null && existing.isDirectory) {
+                    lastSafError = "Aynı adda bir klasör zaten mevcut: $fileName"
+                    return false
+                }
+
+                if (existing != null && existing.isFile) {
+                    if (writeBytesCleanly(existing, bytes)) {
+                        return true
                     }
-                } ?: return false
-                true
-            } catch (_: Exception) {
+                    // Fallback for providers that refuse truncate/overwrite: delete and recreate
+                    if (!existing.delete()) {
+                        lastSafError = "Mevcut dosya üzerine yazılamadı: $fileName"
+                        return false
+                    }
+                }
+
+                val created = parent.createFile(mime, fileName)
+                if (created == null) {
+                    lastSafError = "Dosya oluşturulamadı: $fileName"
+                    return false
+                }
+                val ok = writeBytesCleanly(created, bytes)
+                if (!ok) {
+                    lastSafError = "Dosya içeriği yazılamadı: $fileName"
+                }
+                ok
+            } catch (e: Exception) {
+                lastSafError = e.message ?: "SAF yazma hatası."
                 false
             }
         }
 
         @JavascriptInterface
         fun deleteFile(treeUriStr: String, relativePath: String): Boolean {
+            lastSafError = null
             return try {
                 val root = DocumentFile.fromTreeUri(this@MainActivity, Uri.parse(treeUriStr))
-                    ?: return false
+                if (root == null) {
+                    lastSafError = "Seçili SAF klasörüne erişilemiyor."
+                    return false
+                }
                 val segments = normalizeSegments(relativePath)
-                if (segments.isEmpty()) return false
+                if (segments.isEmpty()) {
+                    lastSafError = "Geçersiz dosya yolu."
+                    return false
+                }
                 val parent = findOrCreateParent(root, segments, create = false) ?: return false
                 val target = parent.findFile(segments.last()) ?: return false
-                target.delete()
-            } catch (_: Exception) {
+                val deleted = target.delete()
+                if (!deleted) {
+                    lastSafError = "Dosya silinemedi: ${segments.last()}"
+                }
+                deleted
+            } catch (e: Exception) {
+                lastSafError = e.message ?: "SAF silme hatası."
                 false
             }
         }
@@ -407,6 +664,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getConnectedDevice(): String? {
             return usbSerialManager.getConnectedDeviceJson()
+        }
+
+        @JavascriptInterface
+        fun getLastError(): String? {
+            return usbSerialManager.getLastError()
         }
     }
 
@@ -918,6 +1180,44 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun clearAll() {
             appPrefs.edit().clear().apply()
+        }
+    }
+
+    inner class AndroidSystemBridge {
+
+        @JavascriptInterface
+        fun setKeepScreenOn(enabled: Boolean) {
+            runOnUiThread {
+                if (enabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun setAgentRunning(running: Boolean, title: String?) {
+            runOnUiThread {
+                if (running) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+            try {
+                val svcIntent = Intent(this@MainActivity, AgentForegroundService::class.java)
+                if (running) {
+                    svcIntent.action = AgentForegroundService.ACTION_START
+                    svcIntent.putExtra(AgentForegroundService.EXTRA_TITLE, title ?: "Ajanlar çalışıyor...")
+                    ContextCompat.startForegroundService(this@MainActivity, svcIntent)
+                } else {
+                    svcIntent.action = AgentForegroundService.ACTION_STOP
+                    stopService(svcIntent)
+                }
+            } catch (_: Exception) {
+                // ignore background start restriction if any
+            }
         }
     }
 }

@@ -8,10 +8,13 @@ import {
   Loader2,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
   Save,
+  ShieldCheck,
   Terminal as TerminalIcon,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { ExecutionEnvironment, TerminalEntry, ToolCallItem, VirtualFile } from '../types/opencode';
@@ -22,7 +25,7 @@ import {
   installAndroidUbuntu,
   removeAndroidUbuntu,
 } from '../services/androidLinux';
-import { useTransitionModal } from '../utils/useTransitionModal';
+import { AnimatedDrawer } from './MotionSystem';
 
 interface WorkspaceDrawerProps {
   isOpen: boolean;
@@ -41,6 +44,12 @@ interface WorkspaceDrawerProps {
   executionEnvironment: ExecutionEnvironment;
   workspacePath: string;
   onOpenLinuxWizard?: () => void;
+  undoCount?: number;
+  redoCount?: number;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  focusFilePath?: string | null;
+  focusRequestId?: number;
 }
 
 interface UbuntuStatus {
@@ -70,6 +79,12 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   executionEnvironment,
   workspacePath,
   onOpenLinuxWizard,
+  undoCount = 0,
+  redoCount = 0,
+  onUndo,
+  onRedo,
+  focusFilePath,
+  focusRequestId,
 }) => {
   const [selectedPath, setSelectedPath] = useState<string>(files[0]?.path ?? '');
   const [draftContent, setDraftContent] = useState<string | null>(null);
@@ -193,7 +208,19 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     }
   }, [activeTab]);
 
-  const { mounted, active } = useTransitionModal(isOpen, 220);
+  useEffect(() => {
+    if (!focusFilePath) return;
+    const norm = focusFilePath.replace(/\\/g, '/').replace(/^\.?\//, '').toLowerCase();
+    const base = norm.split('/').pop() || norm;
+    const match =
+      files.find((f) => f.path.replace(/\\/g, '/').replace(/^\.?\//, '').toLowerCase() === norm) ||
+      files.find((f) => f.path.replace(/\\/g, '/').toLowerCase().endsWith(`/${norm}`)) ||
+      files.find((f) => (f.path.replace(/\\/g, '/').split('/').pop() || '').toLowerCase() === base);
+    if (match) {
+      setSelectedPath(match.path);
+      setDraftContent(null);
+    }
+  }, [focusFilePath, focusRequestId, files]);
 
   const activeFile = files.find((f) => f.path === selectedPath) ?? files[0];
   const editorValue = draftContent !== null ? draftContent : activeFile?.content ?? '';
@@ -257,27 +284,20 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     }
   };
 
-  if (!mounted) return null;
-
   return (
-    <>
-      <div
-        className={`fixed inset-0 z-40 bg-black/60 transition-opacity duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          active ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <aside
-        aria-label="Çalışma alanı ve terminal paneli"
-        className={`fixed inset-y-0 right-0 z-50 flex w-full sm:w-[440px] lg:w-[500px] flex-col border-l shadow-2xl transition-all duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] transform ${
-          active ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0 pointer-events-none'
-        }`}
-        style={{
-          backgroundColor: 'var(--oc-bg-sidebar)',
-          borderColor: 'var(--oc-border)',
-        }}
-      >
+    <AnimatedDrawer
+      isOpen={isOpen}
+      onClose={onClose}
+      side="right"
+      zIndexClass="z-50"
+      backdropClassName="bg-black/60 backdrop-blur-[1px]"
+      ariaLabel="Çalışma alanı ve terminal paneli"
+      className="w-full sm:w-[440px] lg:w-[500px] border-l shadow-2xl"
+      style={{
+        backgroundColor: 'var(--oc-bg-sidebar)',
+        borderColor: 'var(--oc-border)',
+      }}
+    >
       {/* Top Drawer Header */}
       <div
         className="flex items-center justify-between border-b px-3.5 py-2.5"
@@ -364,6 +384,42 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                 </button>
               </div>
             </div>
+
+            {(() => {
+              const agentsFile = files.find(
+                (f) => f.path.replace(/^\.?\//, '').toLowerCase() === 'agents.md'
+              );
+              const handleOpenOrCreateAgentsMd = () => {
+                if (agentsFile) {
+                  setSelectedPath(agentsFile.path);
+                  setDraftContent(null);
+                  return;
+                }
+                const starter = `# AGENTS.md — Proje Kuralları\n\n- Yanıtları kısa, net ve Türkçe ver.\n- Mevcut mimariye ve tip güvenliğine sadık kal.\n- Değişikliklerden önce ilgili dosyaları oku, gereksiz dosya oluşturma.\n- Web arayüzlerinde koyu tema, erişilebilirlik ve mobil uyumluluk gözet.\n`;
+                onCreateFile('AGENTS.md', starter);
+                setSelectedPath('AGENTS.md');
+                setDraftContent(null);
+              };
+              return (
+                <button
+                  type="button"
+                  onClick={handleOpenOrCreateAgentsMd}
+                  className={`mb-1.5 flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] transition-colors ${
+                    agentsFile
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15'
+                      : 'border-[#27272A] bg-white/[0.025] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 font-mono truncate">
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    <span>{agentsFile ? 'AGENTS.md aktif (düzenle)' : 'AGENTS.md bulunamadı'}</span>
+                  </span>
+                  {!agentsFile && (
+                    <span className="shrink-0 font-medium text-violet-300">+ Oluştur</span>
+                  )}
+                </button>
+              );
+            })()}
 
             {creatingFile && (
               <div className="mb-2 flex items-center gap-1 px-1">
@@ -470,6 +526,39 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
         </div>
       ) : activeTab === 'diff' ? (
         <div className="flex flex-1 min-h-0 flex-col overflow-y-auto p-3 space-y-3">
+          {/* Checkpoint Undo / Redo Bar */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={undoCount <= 0}
+              onClick={onUndo}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#141417] px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-200 hover:bg-white/[0.08] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Undo2 className="h-3.5 w-3.5 text-amber-400" />
+              <span>Değişikliği Geri Al (/undo)</span>
+              {undoCount > 0 && (
+                <span className="rounded bg-white/[0.08] px-1.5 py-0.2 font-mono text-[10px] text-zinc-300">
+                  {undoCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={redoCount <= 0}
+              onClick={onRedo}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#141417] px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-200 hover:bg-white/[0.08] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Redo2 className="h-3.5 w-3.5 text-sky-400" />
+              <span>İleri Al (/redo)</span>
+              {redoCount > 0 && (
+                <span className="rounded bg-white/[0.08] px-1.5 py-0.2 font-mono text-[10px] text-zinc-300">
+                  {redoCount}
+                </span>
+              )}
+            </button>
+          </div>
+
           {diffItems.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center p-6 text-center space-y-2">
               <FileCode2 className="h-7 w-7 text-zinc-600" />
@@ -802,7 +891,6 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           </form>
         </div>
       )}
-    </aside>
-    </>
+    </AnimatedDrawer>
   );
 };

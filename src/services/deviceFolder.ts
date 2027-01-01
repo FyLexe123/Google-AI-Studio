@@ -12,6 +12,17 @@ export interface DeviceFolderState {
   folderPath: string; // SAF URI
   fileCount: number;
   readOnly: boolean;
+  writeVerified?: boolean;
+  writeCheckError?: string | null;
+}
+
+export class WorkspaceWriteError extends Error {
+  isRootDownload: boolean;
+  constructor(message: string, isRootDownload = false) {
+    super(message);
+    this.name = 'WorkspaceWriteError';
+    this.isRootDownload = isRootDownload;
+  }
 }
 
 /**
@@ -23,10 +34,12 @@ export interface AndroidSAFBridge {
   pickFolder?: () => Promise<{ uri: string; name: string } | null> | string | null;
   openFolderPicker?: () => void;
   getSavedFolder?: () => string | null;
+  verifyAndInitWorkspace?: (treeUri: string) => Promise<string> | string;
   listFiles: (treeUri: string) => Promise<string> | string;
   readFile: (treeUri: string, relativePath: string) => Promise<string | null> | string | null;
   writeFile: (treeUri: string, relativePath: string, content: string) => Promise<boolean> | boolean;
   deleteFile: (treeUri: string, relativePath: string) => Promise<boolean> | boolean;
+  getLastError?: () => string | null;
 }
 
 declare global {
@@ -40,9 +53,29 @@ const LS_FOLDER_META = 'opencode_device_folder_meta_v1';
 const LS_PROMPT_DISMISSED = 'opencode_folder_prompt_dismissed_v1';
 const MAX_FILES = 250;
 
+export const IGNORED_WORKSPACE_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.opencode',
+  'build',
+  'dist',
+  '.gradle',
+  '__pycache__',
+  '.next',
+  '.venv',
+  'venv',
+  '.cache',
+]);
+
 let activeSafUri: string | null = null;
 let activeBackend: DeviceFolderBackend | null = null;
 let activeFolderName = '';
+let activeReadOnly = false;
+
+export function hasIgnoredDirSegment(relPath: string): boolean {
+  const parts = normalizeRelPath(relPath).split('/');
+  return parts.some((seg) => IGNORED_WORKSPACE_DIRS.has(seg));
+}
 
 function saveMeta(meta: { backend: DeviceFolderBackend; name: string; uri: string } | null) {
   try {
@@ -99,6 +132,70 @@ export function normalizeRelPath(raw: string): string {
     .join('/');
 }
 
+export async function verifyWorkspaceWriteAccess(
+  treeUri: string,
+  folderName = ''
+): Promise<{ ok: boolean; isRootDownload: boolean; error?: string }> {
+  if (!hasAndroidSAF() || !window.AndroidSAF) {
+    return { ok: false, isRootDownload: false, error: 'Android SAF aktif değil.' };
+  }
+
+  if (typeof window.AndroidSAF.verifyAndInitWorkspace === 'function') {
+    try {
+      const raw = await window.AndroidSAF.verifyAndInitWorkspace(treeUri);
+      const parsed = JSON.parse(raw) as {
+        ok?: boolean;
+        isRootDownload?: boolean;
+        error?: string;
+      };
+      if (parsed.ok) {
+        return { ok: true, isRootDownload: false };
+      }
+      return {
+        ok: false,
+        isRootDownload: Boolean(parsed.isRootDownload),
+        error:
+          parsed.error ||
+          'Seçili klasöre yazma testi başarısız oldu; lütfen içinde yeni bir klasör açıp seçin.',
+      };
+    } catch {
+      // fall through to JS probe
+    }
+  }
+
+  // Fallback JS probe using writeFile / readFile / deleteFile on .opencode/.write_test
+  const probePath = '.opencode/.write_test';
+  const marker = `ok_${Date.now()}`;
+  const isRootDownload =
+    /^download$/i.test(folderName.trim()) ||
+    /primary%3Adownload$/i.test(treeUri) ||
+    /%3Adownload$/i.test(treeUri);
+
+  try {
+    const wrote = Boolean(await window.AndroidSAF.writeFile(treeUri, probePath, marker));
+    const readBack = wrote ? await window.AndroidSAF.readFile(treeUri, probePath) : null;
+    try {
+      await window.AndroidSAF.deleteFile(treeUri, probePath);
+    } catch {
+      // ignore cleanup
+    }
+    if (wrote && readBack === marker) {
+      return { ok: true, isRootDownload: false };
+    }
+  } catch {
+    // failed probe
+  }
+
+  return {
+    ok: false,
+    isRootDownload,
+    error: isRootDownload
+      ? 'Android güvenliği gereği ana Download klasörüne yazılamaz; lütfen içinde yeni bir klasör açıp onu seçin.'
+      : getLastSafError() ||
+        'Klasör yazma testi başarısız oldu; lütfen Download içinde yeni bir klasör açıp seçin.',
+  };
+}
+
 export async function restoreSavedDeviceFolder(): Promise<{
   state: DeviceFolderState;
   files: VirtualFile[] | null;
@@ -134,20 +231,25 @@ export async function restoreSavedDeviceFolder(): Promise<{
       activeBackend = 'android_saf';
       activeFolderName = safMeta.name;
       try {
+        const writeCheck = await verifyWorkspaceWriteAccess(safMeta.uri, safMeta.name);
+        activeReadOnly = safReadOnly || !writeCheck.ok;
         const files = await syncAllFromDeviceFolder();
         return {
           state: {
             connected: true,
-            needsPermission: false,
+            needsPermission: !writeCheck.ok,
             backend: 'android_saf',
             folderName: safMeta.name,
             folderPath: safMeta.uri,
             fileCount: files.length,
-            readOnly: safReadOnly,
+            readOnly: activeReadOnly,
+            writeVerified: writeCheck.ok,
+            writeCheckError: writeCheck.ok ? null : writeCheck.error || null,
           },
           files,
         };
       } catch {
+        activeReadOnly = true;
         return {
           state: {
             connected: false,
@@ -156,7 +258,9 @@ export async function restoreSavedDeviceFolder(): Promise<{
             folderName: safMeta.name,
             folderPath: safMeta.uri,
             fileCount: 0,
-            readOnly: safReadOnly,
+            readOnly: true,
+            writeVerified: false,
+            writeCheckError: null,
           },
           files: null,
         };
@@ -173,6 +277,8 @@ export async function restoreSavedDeviceFolder(): Promise<{
       folderPath: '',
       fileCount: 0,
       readOnly: false,
+      writeVerified: false,
+      writeCheckError: null,
     },
     files: null,
   };
@@ -219,9 +325,20 @@ export async function pickDeviceFolder(): Promise<{
     throw new Error('Klasör seçimi iptal edildi.');
   }
 
+  const pickedName = picked.name || 'Android Klasörü';
+  const writeCheck = await verifyWorkspaceWriteAccess(picked.uri, pickedName);
+  if (!writeCheck.ok) {
+    throw new WorkspaceWriteError(
+      writeCheck.error ||
+        'Android güvenliği gereği bu klasöre yazılamaz; lütfen içinde yeni bir klasör açıp onu seçin.',
+      writeCheck.isRootDownload
+    );
+  }
+
   activeSafUri = picked.uri;
   activeBackend = 'android_saf';
-  activeFolderName = picked.name || 'Android Klasörü';
+  activeFolderName = pickedName;
+  activeReadOnly = false;
   saveMeta({ backend: 'android_saf', name: activeFolderName, uri: picked.uri });
   setFolderPromptDismissed(true);
 
@@ -234,7 +351,9 @@ export async function pickDeviceFolder(): Promise<{
       folderName: activeFolderName,
       folderPath: picked.uri,
       fileCount: files.length,
-      readOnly: Boolean(picked.readOnly),
+      readOnly: false,
+      writeVerified: true,
+      writeCheckError: null,
     },
     files,
   };
@@ -244,11 +363,12 @@ export async function disconnectDeviceFolder(): Promise<void> {
   activeSafUri = null;
   activeBackend = null;
   activeFolderName = '';
+  activeReadOnly = false;
   saveMeta(null);
 }
 
 export function isDeviceFolderWritable(): boolean {
-  return activeBackend === 'android_saf' && Boolean(activeSafUri);
+  return activeBackend === 'android_saf' && Boolean(activeSafUri) && !activeReadOnly;
 }
 
 export async function syncAllFromDeviceFolder(): Promise<VirtualFile[]> {
@@ -258,7 +378,7 @@ export async function syncAllFromDeviceFolder(): Promise<VirtualFile[]> {
     const out: VirtualFile[] = [];
     for (const item of parsed.slice(0, MAX_FILES)) {
       const relPath = normalizeRelPath(typeof item === 'string' ? item : item.path);
-      if (!relPath) continue;
+      if (!relPath || hasIgnoredDirSegment(relPath)) continue;
       let content =
         typeof item === 'object' && typeof item.content === 'string' ? item.content : null;
       if (content === null) {
@@ -300,4 +420,15 @@ export async function deleteFromDeviceFolder(relPath: string): Promise<boolean> 
     return Boolean(await window.AndroidSAF.deleteFile(activeSafUri, clean));
   }
   return false;
+}
+
+export function getLastSafError(): string | null {
+  if (!hasAndroidSAF() || typeof window.AndroidSAF?.getLastError !== 'function') {
+    return null;
+  }
+  try {
+    return window.AndroidSAF.getLastError() || null;
+  } catch {
+    return null;
+  }
 }

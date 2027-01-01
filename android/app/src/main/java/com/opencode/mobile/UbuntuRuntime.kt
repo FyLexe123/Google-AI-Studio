@@ -592,13 +592,17 @@ class UbuntuRuntime(private val context: Context) {
         copyDocRecursive(docRoot, localRoot, 0)
     }
 
+    private val syncIgnoredDirs = setOf(
+        "node_modules", ".git", ".opencode", "build", "dist", ".gradle", "__pycache__", ".next", ".venv", "venv", ".cache"
+    )
+
     private fun copyDocRecursive(docDir: DocumentFile, localDir: File, count: Int): Int {
         var total = count
         if (total > 200) return total
         for (child in docDir.listFiles()) {
             val name = child.name ?: continue
             if (child.isDirectory) {
-                if (name == "node_modules" || name == ".git") continue
+                if (syncIgnoredDirs.contains(name)) continue
                 val sub = File(localDir, name).apply { mkdirs() }
                 total = copyDocRecursive(child, sub, total)
             } else if (child.isFile && child.length() < 512 * 1024) {
@@ -626,21 +630,44 @@ class UbuntuRuntime(private val context: Context) {
         if (total > 200) return total
         val items = localDir.listFiles() ?: return total
         for (item in items) {
-            if (item.name == "node_modules" || item.name == ".git") continue
+            if (syncIgnoredDirs.contains(item.name)) continue
             if (item.isDirectory) {
                 val subDoc = docDir.findFile(item.name) ?: docDir.createDirectory(item.name) ?: continue
                 total = pushLocalRecursive(item, subDoc, total)
             } else if (item.isFile && item.length() < 512 * 1024) {
                 try {
-                    val target = docDir.findFile(item.name)
-                        ?: docDir.createFile("application/octet-stream", item.name) ?: continue
-                    context.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-                        OutputStreamWriter(out, StandardCharsets.UTF_8).use { writer ->
-                            writer.write(item.readText(StandardCharsets.UTF_8))
-                            writer.flush()
+                    val bytes = item.readBytes()
+                    val existing = docDir.findFile(item.name)
+                    if (existing != null && existing.isDirectory) continue
+
+                    var written = false
+                    if (existing != null && existing.isFile) {
+                        for (mode in listOf("rwt", "wt", "w")) {
+                            try {
+                                val out = context.contentResolver.openOutputStream(existing.uri, mode) ?: continue
+                                out.use { it.write(bytes); it.flush() }
+                                if (mode != "w" || existing.length() <= bytes.size.toLong()) {
+                                    written = true
+                                    break
+                                }
+                            } catch (_: Exception) {
+                                // try next mode
+                            }
+                        }
+                        if (!written) {
+                            existing.delete()
                         }
                     }
-                    total++
+
+                    if (!written) {
+                        val target = docDir.createFile("text/plain", item.name) ?: continue
+                        context.contentResolver.openOutputStream(target.uri, "w")?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                            written = true
+                        }
+                    }
+                    if (written) total++
                 } catch (_: Exception) {
                     // skip
                 }

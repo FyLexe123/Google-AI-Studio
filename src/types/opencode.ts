@@ -61,6 +61,8 @@ export interface ToolCallItem {
   detailInput?: string;
   detailOutput?: string;
   diffPreview?: string;
+  livePreview?: string;
+  durationSec?: number;
 }
 
 export interface TaskTableRow {
@@ -74,7 +76,9 @@ export interface SubAgentRun {
   id: string;
   agentName: string; // e.g. "Coder-fast", "Explorer", "Reviewer"
   taskTitle: string; // e.g. "battleArena.ts sıfırdan yaz (basit, derlenebilir)"
-  status: 'running' | 'done' | 'error';
+  taskPrompt?: string; // Full orchestrator prompt shown in expandable top card
+  startedAt?: number;
+  status: 'running' | 'done' | 'error' | 'stopped';
   providerId: string;
   providerName: string;
   modelId: string;
@@ -136,7 +140,28 @@ export type TimelineBlock =
       id: string;
       type: 'tool_group';
       summaryLabel: string; // e.g. "Okundu 7 dosya", "Okundu 1 dosya, 1 arama"
+      isCodeMode?: boolean;
+      isRunning?: boolean;
+      startedAt?: number;
+      durationSec?: number;
       items: ToolCallItem[];
+    }
+  | {
+      id: string;
+      type: 'image_preview';
+      title: string;
+      filePath: string;
+      src: string;
+      caption?: string;
+    }
+  | {
+      id: string;
+      type: 'shell_command';
+      command: string;
+      output: string;
+      exitCode: number;
+      envLabel?: string;
+      durationMs?: number;
     }
   | {
       id: string;
@@ -146,7 +171,7 @@ export type TimelineBlock =
   | {
       id: string;
       type: 'subagent_event';
-      eventKind: 'started' | 'completed';
+      eventKind: 'started' | 'completed' | 'stopped';
       subAgentId: string;
       agentName: string;
       taskTitle: string;
@@ -179,7 +204,47 @@ export type TimelineBlock =
       toolName: string;
       description: string;
       status: 'pending' | 'approved' | 'denied';
+    }
+  | {
+      id: string;
+      type: 'user_questions';
+      requestId: string;
+      questions: UserQuestionItem[];
+      answers?: UserQuestionAnswer[];
+      status: 'pending' | 'answered' | 'dismissed';
+    }
+  | {
+      id: string;
+      type: 'context_compaction';
+      beforeTokens: number;
+      afterTokens: number;
+      savedTokens: number;
+      summary: string;
+      archivedMessageCount: number;
+      timestamp: number;
     };
+
+export interface UserQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface UserQuestionItem {
+  question: string;
+  options: UserQuestionOption[];
+}
+
+export interface UserQuestionAnswer {
+  question: string;
+  answer: string;
+  description?: string;
+  isCustom?: boolean;
+}
+
+export interface UserQuestionRequest {
+  requestId: string;
+  questions: UserQuestionItem[];
+}
 
 export interface ChatMessage {
   id: string;
@@ -226,6 +291,8 @@ export interface ChatSession {
   tokenCount: number;
   contextPercent: number;
   isRunning?: boolean;
+  compactedBeforeIndex?: number;
+  compactedSummary?: string;
   messages: ChatMessage[];
 }
 
@@ -234,6 +301,13 @@ export interface VirtualFile {
   language: string;
   content: string;
   updatedAt: number;
+}
+
+export interface FileCheckpoint {
+  id: string;
+  label: string;
+  timestamp: number;
+  files: VirtualFile[];
 }
 
 export interface TerminalEntry {
@@ -255,41 +329,56 @@ export type SettingsTabId =
   | 'projects'
   | 'workspaces'
   | 'server'
-  | 'pairing'
   | 'experimental'
   | 'about';
+
+export type ShortcutActionId =
+  | 'newSession'
+  | 'openSettings'
+  | 'toggleSidebar'
+  | 'toggleTerminal'
+  | 'openModelSelector'
+  | 'undoChange'
+  | 'redoChange'
+  | 'stopSession';
+
+export type DensityMode = 'compact' | 'normal' | 'spacious';
+export type FontSizeScale = 'sm' | 'md' | 'lg';
 
 export interface AppPreferences {
   layoutStyle: 'tabs' | 'sidebar';
   language: 'tr' | 'en';
-  newSessionStart: 'last_project' | 'empty';
   autoAcceptTraces: boolean;
+  autoRouterEnabled: boolean;
+  autoEffortEnabled: boolean;
   followUpBehavior: 'redirect' | 'queue';
   keepPanelOpenAcrossSessions: boolean;
   spellCheck: boolean;
   continueInBackground: boolean;
   showTimestamps: boolean;
   compactMode: boolean;
+  density: DensityMode;
+  fontSizeScale: FontSizeScale;
   colorScheme: ColorScheme;
   theme: ThemeId;
   uiFont: 'Inter' | 'Plus Jakarta Sans' | 'System';
   codeFont: 'JetBrains Mono' | 'Fira Code' | 'Monospace';
-  zoomPercent: number;
   reducedMotion: boolean;
+  liquidGlassMode?: 'full' | 'light' | 'off';
   notifyAgentDone: boolean;
   notifyPermissions: boolean;
   notifyQuestions: boolean;
   notifyErrors: boolean;
   messagePreviews: boolean;
+  hapticEnabled: boolean;
+  soundEnabled: boolean;
+  shortcuts: Record<ShortcutActionId, string>;
   executionEnvironment: ExecutionEnvironment;
   localBridgeUrl: string;
   modelSwitchMode?: ModelSwitchMode;
   titleModelId: string;
-  experimentalMcpApps: boolean;
+  experimentalCodeMode: boolean;
   experimentalCodeModeTimeline: boolean;
-  experimentalModelRoles: boolean;
-  experimentalSources: boolean;
-  experimentalUnifiedSearch: boolean;
   extensions?: {
     filesystem: boolean;
     terminal: boolean;
@@ -297,7 +386,6 @@ export interface AppPreferences {
     git_mcp: boolean;
     github_download?: boolean;
   };
-  pairingRemoteAccess?: boolean;
 }
 
 export type PluginCategory =

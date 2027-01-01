@@ -19,6 +19,7 @@ import {
   connectUsbDevice,
   disconnectUsbDevice,
   getActiveBaudRate,
+  getLastUsbError,
   getRecentSerialLog,
   hasAndroidUSB,
   listUsbDevices,
@@ -28,6 +29,7 @@ import {
   subscribeUsbDeviceChanges,
   subscribeUsbSerialData,
 } from '../services/usbSerial';
+import { AnimatedModal } from './MotionSystem';
 
 interface UsbDeviceModalProps {
   isOpen: boolean;
@@ -79,8 +81,6 @@ export const UsbDeviceModal: React.FC<UsbDeviceModalProps> = ({
     logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [serialOutput]);
 
-  if (!isOpen) return null;
-
   const handleBaudChange = (nextBaud: number) => {
     setBaudRate(nextBaud);
     setActiveBaudRate(nextBaud);
@@ -93,14 +93,14 @@ export const UsbDeviceModal: React.FC<UsbDeviceModalProps> = ({
       if (!dev.hasPermission) {
         const perm = await requestUsbDevicePermission(dev.id);
         if (!perm.granted) {
-          setErrorMsg('USB cihaz erişim izni reddedildi.');
+          setErrorMsg(getLastUsbError() || 'USB cihaz erişim izni reddedildi.');
           setBusy(false);
           return;
         }
       }
       const ok = await connectUsbDevice(dev.id, baudRate);
       if (!ok) {
-        setErrorMsg(`${dev.name} seri port bağlantısı açılamadı.`);
+        setErrorMsg(getLastUsbError() || `${dev.name} seri port bağlantısı açılamadı.`);
       }
       await refreshDevices();
     } catch (err) {
@@ -135,19 +135,16 @@ export const UsbDeviceModal: React.FC<UsbDeviceModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 animate-fade-in"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="usb-modal-title"
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={onClose}
+      ariaLabelledBy="usb-modal-title"
+      className="relative flex flex-col w-full max-w-lg max-h-[90dvh] rounded-2xl border shadow-2xl overflow-hidden"
+      style={{
+        backgroundColor: 'var(--oc-bg-elevated, #121216)',
+        borderColor: 'var(--oc-border-strong, rgba(255,255,255,0.12))',
+      }}
     >
-      <div
-        className="relative flex flex-col w-full max-w-lg max-h-[90dvh] rounded-2xl border shadow-2xl overflow-hidden"
-        style={{
-          backgroundColor: 'var(--oc-bg-elevated, #121216)',
-          borderColor: 'var(--oc-border-strong, rgba(255,255,255,0.12))',
-        }}
-      >
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
@@ -343,7 +340,6 @@ export const UsbDeviceModal: React.FC<UsbDeviceModalProps> = ({
             </form>
           </div>
         </div>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };

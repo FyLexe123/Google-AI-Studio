@@ -13,6 +13,7 @@ import {
   hasAndroidLinux,
   installAndBootstrapAndroidUbuntu,
 } from '../services/androidLinux';
+import { AnimatedModal } from './MotionSystem';
 
 interface LinuxBootstrapWizardProps {
   isOpen: boolean;
@@ -124,8 +125,6 @@ export const LinuxBootstrapWizard: React.FC<LinuxBootstrapWizardProps> = ({
     return () => clearInterval(id);
   }, [isOpen, status.installing, pollStatus, onComplete]);
 
-  if (!isOpen) return null;
-
   const handleStart = async () => {
     setShowLog(true);
     setStatus((prev) => ({
@@ -168,19 +167,16 @@ export const LinuxBootstrapWizard: React.FC<LinuxBootstrapWizardProps> = ({
   const stepActive = status.progress < 42 ? 1 : status.progress < 66 ? 2 : status.progress < 100 ? 3 : 4;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="linux-wizard-title"
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={handleDismiss}
+      ariaLabelledBy="linux-wizard-title"
+      className="relative w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border p-6 shadow-2xl space-y-5"
+      style={{
+        backgroundColor: 'var(--oc-bg-elevated, #121216)',
+        borderColor: 'var(--oc-border-strong, rgba(255,255,255,0.12))',
+      }}
     >
-      <div
-        className="relative w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border p-6 shadow-2xl space-y-5"
-        style={{
-          backgroundColor: 'var(--oc-bg-elevated, #121216)',
-          borderColor: 'var(--oc-border-strong, rgba(255,255,255,0.12))',
-        }}
-      >
         <button
           type="button"
           onClick={handleDismiss}
@@ -348,7 +344,6 @@ export const LinuxBootstrapWizard: React.FC<LinuxBootstrapWizardProps> = ({
             </>
           )}
         </div>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };

@@ -266,10 +266,30 @@ export function inferLanguageFromPath(path: string): string {
   return 'plaintext';
 }
 
+const IGNORED_VFS_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.opencode',
+  'build',
+  'dist',
+  '.gradle',
+  '__pycache__',
+  '.next',
+  '.venv',
+  'venv',
+  '.cache',
+]);
+
+function isIgnoredVfsPath(relPath: string): boolean {
+  const clean = relPath.replace(/\\/g, '/').replace(/^\.?\//, '');
+  return clean.split('/').some((seg) => IGNORED_VFS_DIRS.has(seg));
+}
+
 export function vfsListFiles(files: VirtualFile[], prefix?: string): string[] {
   const cleanPrefix = prefix ? prefix.replace(/^\.?\//, '').replace(/\/$/, '') : '';
   return files
     .map((f) => f.path)
+    .filter((p) => !isIgnoredVfsPath(p))
     .filter((p) => (!cleanPrefix ? true : p === cleanPrefix || p.startsWith(`${cleanPrefix}/`)))
     .sort((a, b) => a.localeCompare(b));
 }
@@ -359,6 +379,7 @@ export function vfsSearchFiles(
   const lowerQuery = pattern.toLowerCase();
 
   for (const file of files) {
+    if (isIgnoredVfsPath(file.path)) continue;
     if (cleanPrefix && !file.path.startsWith(cleanPrefix)) continue;
     const lines = file.content.split('\n');
     lines.forEach((lineText, idx) => {

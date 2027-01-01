@@ -40,6 +40,7 @@ import {
   verifyAndConnectProviderToken,
 } from '../services/oauthClient';
 import { hasAndroidWebBridge } from '../services/webSearch';
+import { AnimatedModal } from './MotionSystem';
 
 interface PluginsHubProps {
   integrations: InstalledIntegration[];
@@ -565,12 +566,16 @@ export const PluginsHub: React.FC<PluginsHubProps> = ({
       )}
 
       {/* CONFIGURE EXISTING INTEGRATION MODAL */}
-      {editingItem && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4">
-          <div
-            className="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border p-5 space-y-4 shadow-2xl"
-            style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
-          >
+      <AnimatedModal
+        isOpen={Boolean(editingItem)}
+        onClose={() => setEditingId(null)}
+        zIndexClass="z-[70]"
+        ariaLabel="Eklenti ayarları"
+        className="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border p-5 space-y-4 shadow-2xl"
+        style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
+      >
+        {editingItem && (
+          <>
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h4 className="text-sm font-semibold text-zinc-100">{editingItem.name}</h4>
@@ -985,17 +990,19 @@ export const PluginsHub: React.FC<PluginsHubProps> = ({
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </AnimatedModal>
 
       {/* + YENİ MCP / EKLENTİ EKLE MODAL (3 UNLIMITED METHODS) */}
-      {addModalOpen && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4">
-          <div
-            className="w-full max-w-xl max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border p-5 space-y-4 shadow-2xl"
-            style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
-          >
+      <AnimatedModal
+        isOpen={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        zIndexClass="z-[70]"
+        ariaLabel="Yeni MCP sunucusu ekle"
+        className="w-full max-w-xl max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border p-5 space-y-4 shadow-2xl"
+        style={{ backgroundColor: 'var(--oc-bg-elevated)', borderColor: 'var(--oc-border-strong)' }}
+      >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-violet-400" />
@@ -1256,9 +1263,7 @@ export const PluginsHub: React.FC<PluginsHubProps> = ({
                 <span>Oluştur ve Bağla</span>
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </AnimatedModal>
     </div>
   );
 };

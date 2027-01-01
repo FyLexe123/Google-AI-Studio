@@ -1,17 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   ArrowUp,
+  CheckCircle2,
   ChevronDown,
+  Copy,
+  Check,
   FileCode2,
   FolderOpen,
   Image as ImageIcon,
+  Mic,
+  MicOff,
+  Minimize2,
   Paperclip,
   Plus,
   Search,
   Sparkles,
   Square,
   Terminal as TerminalIcon,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -28,6 +37,12 @@ import { filterSlashCommands, getActiveTriggerQuery, getModelKey } from '../util
 import { SLASH_COMMANDS } from '../data/providersAndModels';
 import { BUILTIN_SKILLS } from '../data/skillsCatalog';
 import { ModelSelectorPopover } from './ModelSelectorPopover';
+import { AnimatedPopover, AnimatedSheet } from './MotionSystem';
+import {
+  MOTION_DURATION_MS,
+  MOTION_EASING,
+  useAnimatedPresence,
+} from '../utils/useAnimatedPresence';
 
 interface PromptBoxProps {
   input: string;
@@ -46,6 +61,9 @@ interface PromptBoxProps {
   connectedProviders: Record<string, ConnectedProviderConfig>;
   files: VirtualFile[];
   terminalEntries?: TerminalEntry[];
+  onClearTerminal?: () => void;
+  onStopShell?: () => void;
+  isShellRunning?: boolean;
   attachments: AttachmentItem[];
   onAddAttachment: (item: AttachmentItem) => void;
   onRemoveAttachment: (id: string) => void;
@@ -60,6 +78,14 @@ interface PromptBoxProps {
   openSkillsSheetSignal?: number;
   activeOrchestratorWorkerCount?: number;
   onOpenOrchestratorStudio?: () => void;
+  subAgents?: SubAgentRun[];
+  onInspectSubAgent?: (subAgentId: string) => void;
+  onStopSubAgent?: (subAgentId: string) => void;
+  workspaceName?: string;
+  workspacePath?: string;
+  onSelectWorkspace?: () => void;
+  contextUsagePercent?: number;
+  isCompactingContext?: boolean;
 }
 
 type PlusSheetView = 'menu' | 'project_files' | 'skills_commands';
@@ -81,6 +107,9 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
   connectedProviders,
   files,
   terminalEntries = [],
+  onClearTerminal,
+  onStopShell,
+  isShellRunning = false,
   attachments,
   onAddAttachment,
   onRemoveAttachment,
@@ -95,6 +124,14 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
   openSkillsSheetSignal = 0,
   activeOrchestratorWorkerCount = 0,
   onOpenOrchestratorStudio,
+  subAgents = [],
+  onInspectSubAgent,
+  onStopSubAgent,
+  workspaceName = 'proje',
+  workspacePath = '/workspace',
+  onSelectWorkspace,
+  contextUsagePercent = 0,
+  isCompactingContext = false,
 }) => {
   const isEn = language === 'en';
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -103,12 +140,199 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
   const unifiedTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [unifiedPopoverOpen, setUnifiedPopoverOpen] = useState(false);
+  const [subAgentsPopoverOpen, setSubAgentsPopoverOpen] = useState(false);
+  const [shellPanelOpen, setShellPanelOpen] = useState(false);
+  const [selectedShellId, setSelectedShellId] = useState<string | null>(null);
+  const [shellTickerSec, setShellTickerSec] = useState(0);
+  const [shellCopied, setShellCopied] = useState(false);
   const [modelSelectionNotice, setModelSelectionNotice] = useState<string | null>(null);
   const [plusSheetOpen, setPlusSheetOpen] = useState(false);
   const [plusSheetView, setPlusSheetView] = useState<PlusSheetView>('menu');
   const [sheetSearch, setSheetSearch] = useState('');
   const [sheetNotice, setSheetNotice] = useState<string | null>(null);
   const [highlightIdx, setHighlightIdx] = useState(0);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+  const prevTermCountRef = useRef(terminalEntries.length);
+
+  useEffect(() => {
+    const onBackCheck = () => {
+      if (unifiedPopoverOpen) {
+        setUnifiedPopoverOpen(false);
+        (window as Window & { __promptBoxBackHandled?: boolean }).__promptBoxBackHandled = true;
+        return;
+      }
+      if (plusSheetOpen) {
+        setPlusSheetOpen(false);
+        (window as Window & { __promptBoxBackHandled?: boolean }).__promptBoxBackHandled = true;
+        return;
+      }
+      if (subAgentsPopoverOpen) {
+        setSubAgentsPopoverOpen(false);
+        (window as Window & { __promptBoxBackHandled?: boolean }).__promptBoxBackHandled = true;
+        return;
+      }
+      if (shellPanelOpen) {
+        setShellPanelOpen(false);
+        (window as Window & { __promptBoxBackHandled?: boolean }).__promptBoxBackHandled = true;
+      }
+    };
+    window.addEventListener('opencode:close-popovers', onBackCheck);
+    return () => window.removeEventListener('opencode:close-popovers', onBackCheck);
+  }, [unifiedPopoverOpen, plusSheetOpen, subAgentsPopoverOpen, shellPanelOpen]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore cleanup error
+      }
+    };
+  }, []);
+
+  const handleToggleVoiceInput = () => {
+    if (isListeningVoice) {
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+      setIsListeningVoice(false);
+      return;
+    }
+
+    setVoiceNotice(null);
+    const win = window as unknown as {
+      AndroidWeb?: { startVoiceInput?: () => string | void };
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        continuous: boolean;
+        onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal?: boolean }> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        continuous: boolean;
+        onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal?: boolean }> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+
+    if (typeof win.AndroidWeb?.startVoiceInput === 'function') {
+      try {
+        const res = win.AndroidWeb.startVoiceInput();
+        if (typeof res === 'string' && res.trim()) {
+          onInputChange(input ? `${input} ${res.trim()}` : res.trim());
+        }
+        return;
+      } catch {
+        // fall through to Web Speech API
+      }
+    }
+
+    const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechCtor) {
+      setVoiceNotice('Bu tarayıcıda ses tanıma desteklenmiyor.');
+      setTimeout(() => setVoiceNotice(null), 2600);
+      return;
+    }
+
+    try {
+      const rec = new SpeechCtor();
+      rec.lang = isEn ? 'en-US' : 'tr-TR';
+      rec.interimResults = false;
+      rec.continuous = false;
+      rec.onresult = (ev) => {
+        const chunks: string[] = [];
+        for (let i = 0; i < ev.results.length; i++) {
+          const txt = ev.results[i]?.[0]?.transcript?.trim();
+          if (txt) chunks.push(txt);
+        }
+        const spoken = chunks.join(' ').trim();
+        if (spoken) {
+          onInputChange(input.trim() ? `${input.trim()} ${spoken}` : spoken);
+          setTimeout(() => textareaRef.current?.focus(), 0);
+        }
+      };
+      rec.onerror = () => {
+        setIsListeningVoice(false);
+        setVoiceNotice('Mikrofon erişimi veya ses algılanamadı.');
+        setTimeout(() => setVoiceNotice(null), 2600);
+      };
+      rec.onend = () => {
+        setIsListeningVoice(false);
+        speechRecRef.current = null;
+      };
+      speechRecRef.current = rec;
+      setIsListeningVoice(true);
+      rec.start();
+    } catch {
+      setIsListeningVoice(false);
+      setVoiceNotice('Ses tanıma başlatılamadı.');
+      setTimeout(() => setVoiceNotice(null), 2600);
+    }
+  };
+
+  useEffect(() => {
+    if (terminalEntries.length > prevTermCountRef.current) {
+      const latest = terminalEntries[terminalEntries.length - 1];
+      if (latest) setSelectedShellId(latest.id);
+    } else if (terminalEntries.length === 0) {
+      setShellPanelOpen(false);
+      setSelectedShellId(null);
+    }
+    prevTermCountRef.current = terminalEntries.length;
+  }, [terminalEntries]);
+
+  const activeShellEntry = useMemo(() => {
+    if (terminalEntries.length === 0) return null;
+    if (selectedShellId) {
+      const match = terminalEntries.find((e) => e.id === selectedShellId);
+      if (match) return match;
+    }
+    return terminalEntries[terminalEntries.length - 1];
+  }, [terminalEntries, selectedShellId]);
+
+  useEffect(() => {
+    if (!shellPanelOpen && !isShellRunning) return;
+    const baseTs = activeShellEntry?.timestamp ?? Date.now();
+    const updateElapsed = () => {
+      const diff = Math.max(0, Math.floor((Date.now() - baseTs) / 1000));
+      setShellTickerSec(diff);
+    };
+    updateElapsed();
+    if (!isShellRunning && !shellPanelOpen) return;
+    const timer = window.setInterval(updateElapsed, 1000);
+    return () => window.clearInterval(timer);
+  }, [shellPanelOpen, isShellRunning, activeShellEntry?.id, activeShellEntry?.timestamp]);
+
+  const formatShellElapsed = (sec: number): string => {
+    const m = Math.floor(sec / 60);
+    const s = Math.max(0, Math.floor(sec % 60));
+    return `${m}m ${String(s).padStart(2, '0')}s`;
+  };
+
+  const handleCopyShellOutput = (text: string) => {
+    if (!text) return;
+    try {
+      void navigator.clipboard?.writeText(text);
+      setShellCopied(true);
+      setTimeout(() => setShellCopied(false), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const cursorPos = textareaRef.current?.selectionStart ?? input.length;
   const triggerState = getActiveTriggerQuery(input, cursorPos);
@@ -121,6 +345,28 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
 
   const autocompleteItemsCount =
     triggerState.trigger === '/' ? slashMatches.length : triggerState.trigger === '@' ? fileMatches.length : 0;
+
+  const lastAutocompleteRef = useRef<{
+    trigger: '/' | '@' | null;
+    slashMatches: typeof slashMatches;
+    fileMatches: typeof fileMatches;
+  }>({ trigger: null, slashMatches: [], fileMatches: [] });
+
+  if (autocompleteItemsCount > 0) {
+    lastAutocompleteRef.current = {
+      trigger: triggerState.trigger,
+      slashMatches,
+      fileMatches,
+    };
+  }
+
+  const autocompletePresence = useAnimatedPresence(autocompleteItemsCount > 0, MOTION_DURATION_MS);
+  const renderedTrigger =
+    autocompleteItemsCount > 0 ? triggerState.trigger : lastAutocompleteRef.current.trigger;
+  const renderedSlashMatches =
+    autocompleteItemsCount > 0 ? slashMatches : lastAutocompleteRef.current.slashMatches;
+  const renderedFileMatches =
+    autocompleteItemsCount > 0 ? fileMatches : lastAutocompleteRef.current.fileMatches;
 
   useEffect(() => {
     setHighlightIdx(0);
@@ -160,17 +406,19 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
   }, [openSkillsSheetSignal]);
 
   useEffect(() => {
-    if (!unifiedPopoverOpen && !plusSheetOpen) return;
+    if (!unifiedPopoverOpen && !plusSheetOpen && !shellPanelOpen && !subAgentsPopoverOpen) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setUnifiedPopoverOpen(false);
         setPlusSheetOpen(false);
+        setShellPanelOpen(false);
+        setSubAgentsPopoverOpen(false);
         setModelSelectionNotice(null);
       }
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [unifiedPopoverOpen, plusSheetOpen]);
+  }, [unifiedPopoverOpen, plusSheetOpen, shellPanelOpen, subAgentsPopoverOpen]);
 
   const applySlashCommand = (command: string) => {
     if (
@@ -204,9 +452,13 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
     setTimeout(() => textareaRef.current?.focus(), 0);
   };
 
+  const isShellMode = input.startsWith('!');
+
+  const [composerLaunching, setComposerLaunching] = useState(false);
+
   const triggerSubmit = () => {
     if (!input.trim() && attachments.length === 0) return;
-    if (!selectedModel) {
+    if (!isShellMode && !selectedModel) {
       setModelSelectionNotice(
         isEn ? 'Select a model before sending a message' : 'Mesaj göndermek için önce bir model seçin'
       );
@@ -215,6 +467,8 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
       return;
     }
     setModelSelectionNotice(null);
+    setComposerLaunching(true);
+    window.setTimeout(() => setComposerLaunching(false), 150);
     onSubmit();
   };
 
@@ -372,9 +626,12 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
     );
   }
 
+  const runningSubAgentsCount = subAgents.filter((s) => s.status === 'running').length;
+  const workspaceInitial = (workspaceName.trim()[0] || 'A').toUpperCase();
+
   return (
     <div
-      className={`w-full max-w-[780px] mx-auto ${
+      className={`w-full max-w-[820px] mx-auto ${
         isWelcomeScreen ? 'px-4' : 'px-3 sm:px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1'
       }`}
     >
@@ -397,14 +654,264 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
         aria-hidden="true"
       />
 
+      {/* Floating Pills Row: "N alt ajan" + ">_ N kabuk" matching OpenCode Desktop v2 */}
+      {!isWelcomeScreen &&
+        ((subAgents.length > 0 && Boolean(onInspectSubAgent)) ||
+          terminalEntries.length > 0 ||
+          isShellRunning) && (
+          <div className="mb-2 space-y-2 animate-fade-in-up">
+            <div className="relative flex flex-wrap items-center justify-start gap-2">
+              {subAgents.length > 0 && onInspectSubAgent && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubAgentsPopoverOpen((v) => !v);
+                      setShellPanelOpen(false);
+                      setUnifiedPopoverOpen(false);
+                      setPlusSheetOpen(false);
+                    }}
+                    aria-expanded={subAgentsPopoverOpen}
+                    className="oc-liquid-pill oc-specular-tap inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[12px] font-medium text-[#E4E4E7] hover:bg-white/[0.08] transition-colors"
+                  >
+                    {runningSubAgentsCount > 0 ? (
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                    ) : (
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E] shrink-0" />
+                    )}
+                    <span className="tabular-nums">{subAgents.length} alt ajan</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 text-[#71717A] transition-transform duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                        subAgentsPopoverOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  <AnimatedPopover
+                    isOpen={subAgentsPopoverOpen}
+                    onClose={() => setSubAgentsPopoverOpen(false)}
+                    role="menu"
+                    ariaLabel="Alt ajan listesi"
+                    direction="up"
+                    originClassName="origin-bottom-left"
+                    className="oc-liquid-glass absolute bottom-full left-0 mb-2 w-[min(420px,calc(100vw-32px))] rounded-[14px] border p-2"
+                  >
+                    <div className="px-2 py-1 text-[11px] font-medium text-[#71717A]">
+                      Alt ajanlar ({subAgents.length})
+                    </div>
+                    <div className="mt-1 grid max-h-[260px] grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                      {subAgents.map((sub) => {
+                        const isRunning = sub.status === 'running';
+                        const isError = sub.status === 'error';
+                        const isStopped = sub.status === 'stopped';
+                        return (
+                          <div
+                            key={sub.id}
+                            className="flex flex-col items-start gap-1 rounded-[10px] border border-[#222226] bg-[#141417] p-2.5 text-left hover:bg-[#1C1C1F] hover:border-[#2E2E34] transition-colors"
+                          >
+                            <div className="flex w-full items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSubAgentsPopoverOpen(false);
+                                  onInspectSubAgent(sub.id);
+                                }}
+                                className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                              >
+                                {isRunning ? (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                                ) : isError || isStopped ? (
+                                  <AlertCircle className="h-3.5 w-3.5 text-[#F87171] shrink-0" />
+                                ) : (
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-[#22C55E] shrink-0" />
+                                )}
+                                <span className="truncate font-mono text-[11.5px] font-medium text-[#E4E4E7]">
+                                  {sub.agentName}
+                                </span>
+                              </button>
+                              {isRunning && onStopSubAgent ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onStopSubAgent(sub.id);
+                                  }}
+                                  className="inline-flex h-5 w-5 items-center justify-center rounded border border-[#F87171]/40 bg-[#3F1111]/85 text-[#F87171] hover:bg-[#3F1111] transition-colors shrink-0"
+                                  title="Alt ajanı durdur"
+                                  aria-label={`${sub.agentName} alt ajanını durdur`}
+                                >
+                                  <Square className="h-2.5 w-2.5 fill-current" />
+                                </button>
+                              ) : (
+                                <span className="font-mono text-[10.5px] text-[#71717A] tabular-nums shrink-0">
+                                  {sub.durationSec > 0 ? `${sub.durationSec}s` : ''}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSubAgentsPopoverOpen(false);
+                                onInspectSubAgent(sub.id);
+                              }}
+                              className="flex w-full flex-col items-start gap-0.5 text-left"
+                            >
+                              <span className="w-full truncate font-mono text-[10.5px] text-[#71717A]">
+                                {sub.modelName}
+                              </span>
+                              <span className="line-clamp-1 w-full text-[11.5px] text-[#A1A1AA]">
+                                {sub.taskTitle}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </AnimatedPopover>
+                </div>
+              )}
+
+              {(terminalEntries.length > 0 || isShellRunning) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShellPanelOpen((v) => !v);
+                    setSubAgentsPopoverOpen(false);
+                    setUnifiedPopoverOpen(false);
+                    setPlusSheetOpen(false);
+                  }}
+                  aria-expanded={shellPanelOpen}
+                  aria-label="Kabuk oturum panelini aç veya kapat"
+                  className={`oc-liquid-pill oc-specular-tap inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors ${
+                    shellPanelOpen ? 'text-white' : 'text-[#E4E4E7] hover:bg-white/[0.08]'
+                  }`}
+                >
+                  <TerminalIcon
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isShellRunning ? 'text-[#F59E0B] animate-pulse' : 'text-[#A1A1AA]'
+                    }`}
+                  />
+                  <span className="tabular-nums">
+                    {Math.max(1, terminalEntries.length)} kabuk
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-[#71717A] transition-transform duration-[220ms] ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                      shellPanelOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              )}
+            </div>
+
+            {/* Smooth Expandable Shell Output Drawer (220ms cubic-bezier(0.16, 1, 0.3, 1)) */}
+            {(terminalEntries.length > 0 || isShellRunning) && (
+              <div
+                className="oc-accordion"
+                data-open={shellPanelOpen ? 'true' : 'false'}
+                aria-hidden={!shellPanelOpen}
+              >
+                <div className="oc-accordion-inner">
+                  <div className="overflow-hidden rounded-[12px] border border-[#222226] bg-black shadow-2xl">
+                    {/* Header: > $ command   |   30m 35s   Durdur / Temizle */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#222226] bg-[#111113] px-3 py-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-[12px]">
+                        <span className="text-[#F59E0B] font-semibold shrink-0">&gt;</span>
+                        <span className="truncate text-[#E4E4E7]">
+                          {activeShellEntry ? `$ ${activeShellEntry.command}` : '$ kabuk'}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
+                        <span className="text-[#71717A] tabular-nums">
+                          {formatShellElapsed(shellTickerSec)}
+                        </span>
+
+                        {activeShellEntry && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyShellOutput(activeShellEntry.output)}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#71717A] hover:bg-white/[0.06] hover:text-[#E4E4E7] transition-colors"
+                            title="Çıktıyı kopyala"
+                            aria-label="Kabuk çıktısını kopyala"
+                          >
+                            {shellCopied ? (
+                              <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
+
+                        {isShellRunning && onStopShell ? (
+                          <button
+                            type="button"
+                            onClick={onStopShell}
+                            className="rounded-md border border-[#3F1111] bg-[#3F1111]/80 px-2 py-0.5 text-[11px] font-medium text-[#F87171] hover:bg-[#3F1111] transition-colors"
+                          >
+                            Durdur
+                          </button>
+                        ) : onClearTerminal && terminalEntries.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClearTerminal();
+                              setShellPanelOpen(false);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#27272A] bg-[#141417] px-2 py-0.5 text-[11px] font-medium text-[#A1A1AA] hover:bg-white/[0.08] hover:text-[#E4E4E7] transition-colors"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Temizle</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {/* Multi-entry switcher when more than 1 shell command has run */}
+                    {terminalEntries.length > 1 && (
+                      <div className="flex items-center gap-1 overflow-x-auto border-b border-[#222226] bg-[#0B0B0D] px-2.5 py-1.5">
+                        {terminalEntries.slice(-8).map((entry) => {
+                          const isSelected = activeShellEntry?.id === entry.id;
+                          return (
+                            <button
+                              key={entry.id}
+                              type="button"
+                              onClick={() => setSelectedShellId(entry.id)}
+                              className={`flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[10.5px] whitespace-nowrap shrink-0 transition-colors ${
+                                isSelected
+                                  ? 'border-[#3F3F46] bg-[#1C1C1F] text-[#E4E4E7]'
+                                  : 'border-transparent text-[#71717A] hover:bg-white/[0.04] hover:text-[#A1A1AA]'
+                              }`}
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                                  entry.exitCode === 0 ? 'bg-[#22C55E]' : 'bg-[#F87171]'
+                                }`}
+                              />
+                              <span className="max-w-[140px] truncate">{entry.command}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Live Black Monospace Terminal Log Body */}
+                    <pre className="max-h-[200px] overflow-auto bg-black p-3 font-mono text-[12px] leading-[1.6] text-[#E4E4E7] whitespace-pre-wrap break-words">
+                      {activeShellEntry?.output || (isShellRunning ? 'Çalıştırılıyor...' : '(çıktı yok)')}
+                    </pre>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
       {/* Removable Attachment Preview Chips above Composer */}
       {attachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5 px-1">
           {attachments.map((att) => (
             <div
               key={att.id}
-              className="flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11.5px] text-zinc-200"
-              style={{ borderColor: '#27272A', backgroundColor: '#111113' }}
+              className="flex items-center gap-1.5 rounded-xl border border-[#222226] bg-[#111113] px-2.5 py-1 text-[11.5px] text-[#E4E4E7]"
             >
               {att.kind === 'image' && att.content ? (
                 <img
@@ -413,14 +920,14 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
                   className="h-5 w-5 rounded object-cover shrink-0"
                 />
               ) : (
-                <Paperclip className="h-3 w-3 text-zinc-400 shrink-0" />
+                <Paperclip className="h-3 w-3 text-[#71717A] shrink-0" />
               )}
               <span className="max-w-[140px] truncate">{att.name}</span>
-              <span className="text-[10.5px] text-zinc-500">{att.sizeLabel}</span>
+              <span className="text-[10.5px] text-[#71717A]">{att.sizeLabel}</span>
               <button
                 type="button"
                 onClick={() => onRemoveAttachment(att.id)}
-                className="ml-0.5 rounded-full p-0.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                className="ml-0.5 rounded-full p-0.5 text-[#71717A] hover:bg-white/10 hover:text-[#E4E4E7]"
                 aria-label={`${att.name} ekini kaldır`}
               >
                 <X className="h-3 w-3" />
@@ -430,30 +937,58 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
         </div>
       )}
 
-      {/* Single Cohesive Composer Capsule */}
+      {/* Automatic >= 85% Context Compaction Warning Pill */}
+      {!isWelcomeScreen && contextUsagePercent >= 85 && (
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-[14px] border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[12px] text-amber-200 animate-fade-in-up">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <span className="truncate font-medium">
+              Bağlam %{Math.round(contextUsagePercent)} doldu
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={isCompactingContext}
+            onClick={() => onSlashAction('/compact')}
+            className="oc-specular-tap inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-400/30 transition-colors shrink-0 whitespace-nowrap disabled:opacity-60"
+          >
+            <Minimize2 className="h-3 w-3 shrink-0" />
+            <span>{isCompactingContext ? 'Sıkıştırılıyor...' : 'Sıkıştır (/compact)'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Single Cohesive Liquid Glass Composer Capsule (smoothly shifts to amber in ! Shell Mode) */}
       <div
-        className="relative rounded-[22px] border transition-colors focus-within:border-zinc-600"
-        style={{
-          backgroundColor: '#141417',
-          borderColor: '#26262A',
-        }}
+        className={`relative rounded-[20px] border transition-[transform,opacity] duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+          composerLaunching ? 'scale-[0.985]' : 'scale-100'
+        } ${
+          isShellMode ? 'oc-liquid-glass-amber' : 'oc-liquid-glass'
+        }`}
       >
         {/* Slash Commands or @ File Mentions Autocomplete Popover */}
-        {autocompleteItemsCount > 0 && (
+        {autocompletePresence.shouldRender && (
           <div
-            className="absolute bottom-full left-0 right-0 mb-2 max-h-[min(240px,36dvh)] overflow-y-auto rounded-[16px] border p-1.5 shadow-2xl z-40"
+            className="oc-liquid-glass absolute bottom-full left-0 right-0 mb-2 max-h-[min(240px,36dvh)] overflow-y-auto rounded-[16px] border p-1.5 z-40 origin-bottom will-change-transform"
             style={{
-              backgroundColor: '#111113',
-              borderColor: '#27272A',
+              opacity: autocompletePresence.isActive ? 1 : 0,
+              transform: autocompletePresence.isActive
+                ? 'translate3d(0, 0, 0) scale(1)'
+                : 'translate3d(0, 8px, 0) scale(0.96)',
+              transitionProperty: 'transform, opacity',
+              transitionDuration: `${MOTION_DURATION_MS}ms`,
+              transitionTimingFunction: MOTION_EASING,
+              pointerEvents: autocompletePresence.isActive ? 'auto' : 'none',
             }}
           >
-            {triggerState.trigger === '/' &&
-              slashMatches.map((item, idx) => (
+            {renderedTrigger === '/' &&
+              renderedSlashMatches.map((item, idx) => (
                 <button
                   key={item.command}
                   type="button"
                   onClick={() => applySlashCommand(item.command)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                  style={{ paddingTop: 'var(--oc-menu-py, 8px)', paddingBottom: 'var(--oc-menu-py, 8px)' }}
+                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 text-left text-xs transition-colors ${
                     idx === highlightIdx ? 'bg-white/[0.08] text-zinc-100' : 'text-zinc-300 hover:bg-white/[0.04]'
                   }`}
                 >
@@ -462,13 +997,14 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
                 </button>
               ))}
 
-            {triggerState.trigger === '@' &&
-              fileMatches.map((file, idx) => (
+            {renderedTrigger === '@' &&
+              renderedFileMatches.map((file, idx) => (
                 <button
                   key={file.path}
                   type="button"
                   onClick={() => applyFileMention(file.path)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                  style={{ paddingTop: 'var(--oc-menu-py, 8px)', paddingBottom: 'var(--oc-menu-py, 8px)' }}
+                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 text-left text-xs transition-colors ${
                     idx === highlightIdx ? 'bg-white/[0.08] text-zinc-100' : 'text-zinc-300 hover:bg-white/[0.04]'
                   }`}
                 >
@@ -495,33 +1031,56 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
             onChange={(e) => onInputChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={
-              isEn ? 'Ask anything...' : 'Bir şey sorun...'
+              isShellMode
+                ? 'Kabuk komutu girin (ör. ls, pwd, python app.py)...'
+                : isStreaming
+                  ? isEn
+                    ? 'Add a follow-up; / for commands, @ for context...'
+                    : 'Takip iletisi ekleyin; komutlar için /, bağlam için @...'
+                  : isEn
+                    ? 'Ask anything, / for commands, ! for shell...'
+                    : 'Bir şey sorun, / komutlar, ! kabuk, @ bağlam için...'
             }
-            aria-label="Komut ve mesaj girişi"
-            spellCheck={spellCheck}
-            style={{ color: 'var(--oc-text-primary)', maxHeight: '120px' }}
-            className="w-full min-h-[26px] max-h-[120px] resize-none bg-transparent text-[15px] leading-[1.45] placeholder:text-zinc-500 outline-none overflow-y-auto"
+            aria-label={isShellMode ? 'Kabuk komutu girişi' : 'Komut ve mesaj girişi'}
+            spellCheck={isShellMode ? false : spellCheck}
+            style={{
+              color: isShellMode ? '#FDE68A' : 'var(--oc-text-primary)',
+              maxHeight: '120px',
+              fontSize: isShellMode ? 'var(--oc-font-size-code, 13.5px)' : 'var(--oc-font-size-base, 14.5px)',
+            }}
+            className={`w-full min-h-[26px] max-h-[120px] resize-none bg-transparent leading-[1.45] placeholder:text-[#52525B] outline-none overflow-y-auto ${
+              isShellMode ? 'font-mono' : ''
+            }`}
           />
         </div>
 
         {/* Bottom Row: Strictly 3 Clean Controls (+ | Unified Pill | Send/Stop) */}
         <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
-          {/* Far Left: Circular 34px + Button */}
-          <button
-            type="button"
-            onClick={() => {
-              setPlusSheetView('menu');
-              setSheetSearch('');
-              setSheetNotice(null);
-              setPlusSheetOpen((v) => !v);
-              setUnifiedPopoverOpen(false);
-            }}
-            aria-expanded={plusSheetOpen}
-            aria-label="Ekleme seçenekleri"
-            className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-zinc-200 hover:bg-white/[0.12] transition-colors"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
+          {/* Far Left: Circular 34px + Button or $_ Kabuk Badge */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setPlusSheetView('menu');
+                setSheetSearch('');
+                setSheetNotice(null);
+                setPlusSheetOpen((v) => !v);
+                setUnifiedPopoverOpen(false);
+              }}
+              aria-expanded={plusSheetOpen}
+              aria-label="Ekleme seçenekleri"
+              className="oc-specular-tap flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-white/[0.08] text-zinc-200 hover:bg-white/[0.14] transition-colors"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+
+            {isShellMode && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#F59E0B] animate-fade-in-up">
+                <span>$_</span>
+                <span>Kabuk</span>
+              </span>
+            )}
+          </div>
 
           {/* Center: Single Unified Mode/Model/Effort Pill */}
           <div className="flex min-w-0 flex-1 justify-center">
@@ -535,7 +1094,7 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
               }}
               aria-expanded={unifiedPopoverOpen}
               aria-label="Ajan modu, model ve efor seç"
-              className="flex max-w-full items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-zinc-100 transition-colors min-w-0"
+              className="oc-specular-tap flex max-w-full items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 transition-colors min-w-0"
             >
               <span className="truncate">{selectorPillLabel}</span>
               <ChevronDown className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
@@ -568,46 +1127,86 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
             />
           </div>
 
-          {/* Far Right: Circular 34px Send (↑) / Stop (■) Button */}
+          {/* Far Right: Circular 34px Stop (■) / Mic (🎤 when empty) / Send (↑) Button */}
           {isStreaming ? (
             <button
               type="button"
               onClick={onStop}
-              className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-rose-500 text-white hover:bg-rose-400 transition-colors"
+              className="oc-specular-tap flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-rose-500 text-white hover:bg-rose-400 transition-colors"
               title={isEn ? 'Stop' : 'Durdur'}
               aria-label="Yanıtı durdur"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
             </button>
+          ) : !input.trim() && attachments.length === 0 ? (
+            <button
+              type="button"
+              onClick={handleToggleVoiceInput}
+              className={`oc-specular-tap flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full transition-colors ${
+                isListeningVoice
+                  ? 'bg-rose-500 text-white animate-pulse'
+                  : 'bg-white/[0.08] border border-white/[0.1] text-zinc-200 hover:bg-white/[0.14]'
+              }`}
+              title={isListeningVoice ? 'Dinlemeyi durdur' : 'Sesli komut (Türkçe)'}
+              aria-label={isListeningVoice ? 'Sesli komutu durdur' : 'Sesli komut başlat'}
+            >
+              {isListeningVoice ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            </button>
           ) : (
             <button
               type="button"
               onClick={triggerSubmit}
-              disabled={!input.trim() && attachments.length === 0}
-              className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-white text-black hover:bg-zinc-200 disabled:bg-zinc-800 disabled:text-zinc-500 transition-colors"
-              title={isEn ? 'Send' : 'Gönder'}
-              aria-label="Gönder"
+              className={`oc-specular-tap flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full transition-colors ${
+                isShellMode
+                  ? 'bg-[#F59E0B] text-black hover:bg-[#D97706]'
+                  : 'bg-white text-black hover:bg-zinc-200'
+              }`}
+              title={isShellMode ? 'Komutu çalıştır' : isEn ? 'Send' : 'Gönder'}
+              aria-label={isShellMode ? 'Komutu çalıştır' : 'Gönder'}
             >
               <ArrowUp className="h-4 w-4" />
             </button>
           )}
         </div>
+        {voiceNotice && (
+          <div className="mt-1.5 px-1 text-[11px] font-mono text-amber-300 animate-fade-in-up">
+            {voiceNotice}
+          </div>
+        )}
       </div>
 
-      {/* + Attachment Bottom Sheet / Popover */}
-      {plusSheetOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[2px]"
-            onClick={() => setPlusSheetOpen(false)}
-            aria-hidden="true"
-          />
-          <div
-            role="dialog"
-            aria-label="Ekleme seçenekleri"
-            className="fixed inset-x-3 bottom-3 sm:inset-auto sm:left-1/2 sm:-translate-x-1/2 sm:bottom-20 z-50 w-auto sm:w-full sm:max-w-[440px] max-h-[70dvh] flex flex-col overflow-hidden rounded-[16px] border shadow-2xl animate-fadeIn"
-            style={{ backgroundColor: '#111113', borderColor: '#27272A' }}
+      {/* Empty Screen Bottom Row: Project Selector (left) + Working Directory Path (right) */}
+      {isWelcomeScreen && (
+        <div className="mt-2.5 flex items-center justify-between gap-3 px-1.5 text-[12px]">
+          <button
+            type="button"
+            onClick={onSelectWorkspace}
+            className="inline-flex items-center gap-2 rounded-md px-1.5 py-1 text-[#A1A1AA] hover:bg-white/[0.05] hover:text-[#E4E4E7] transition-colors min-w-0"
           >
+            <span className="flex h-4.5 w-4.5 items-center justify-center rounded bg-[#27272A] font-mono text-[10px] font-semibold text-[#E4E4E7] shrink-0">
+              {workspaceInitial}
+            </span>
+            <span className="truncate font-medium">{workspaceName}</span>
+            <ChevronDown className="h-3.5 w-3.5 text-[#52525B] shrink-0" />
+          </button>
+
+          <span className="truncate font-mono text-[11px] text-[#52525B]">
+            {workspacePath}
+          </span>
+        </div>
+      )}
+
+      {/* + Attachment Bottom Sheet (Liquid Glass) */}
+      <AnimatedSheet
+        isOpen={plusSheetOpen}
+        onClose={() => setPlusSheetOpen(false)}
+        ariaLabel="Ekleme seçenekleri"
+        backdropClassName="bg-black/60"
+        className="oc-liquid-glass w-full max-w-[480px] max-h-[70dvh] flex flex-col overflow-hidden rounded-t-[20px] sm:rounded-[20px] sm:mb-4 border"
+        style={{
+          paddingBottom: 'env(safe-area-inset-bottom)',
+        }}
+      >
             {plusSheetView === 'menu' ? (
               <div className="p-2 space-y-1">
                 <div className="flex items-center justify-between px-3 py-1.5">
@@ -694,6 +1293,26 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => {
+                    if (!input.startsWith('!')) {
+                      onInputChange(`!${input.trimStart()}`);
+                    }
+                    setPlusSheetOpen(false);
+                    setTimeout(() => textareaRef.current?.focus(), 0);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[13.5px] text-zinc-100 hover:bg-white/[0.06] transition-colors"
+                >
+                  <TerminalIcon className="h-4 w-4 text-[#F59E0B] shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium">Kabuk Modu (!)</div>
+                    <div className="text-[11.5px] text-zinc-500 truncate">
+                      LLM&apos;e gitmeden doğrudan terminal komutu çalıştır
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleAttachLatestTerminalOrUsb}
                   className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[13.5px] text-zinc-100 hover:bg-white/[0.06] transition-colors"
                 >
@@ -705,6 +1324,28 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
                     </div>
                   </div>
                 </button>
+
+                {!isWelcomeScreen && (
+                  <button
+                    type="button"
+                    disabled={isCompactingContext}
+                    onClick={() => {
+                      setPlusSheetOpen(false);
+                      onSlashAction('/compact');
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[13.5px] text-zinc-100 hover:bg-white/[0.06] transition-colors disabled:opacity-60"
+                  >
+                    <Minimize2 className="h-4 w-4 text-violet-400 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium">
+                        {isCompactingContext ? 'Bağlam Sıkıştırılıyor...' : 'Bağlamı Sıkıştır (/compact)'}
+                      </div>
+                      <div className="text-[11.5px] text-zinc-500 truncate">
+                        Eski mesajları teknik özetle sıkıştırıp token alanını boşalt
+                      </div>
+                    </div>
+                  </button>
+                )}
               </div>
             ) : plusSheetView === 'project_files' ? (
               <div className="flex flex-col min-h-0 max-h-[68dvh]">
@@ -821,9 +1462,7 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
                 </div>
               </div>
             )}
-          </div>
-        </>
-      )}
+      </AnimatedSheet>
     </div>
   );
 };

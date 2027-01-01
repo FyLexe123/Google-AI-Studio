@@ -26,6 +26,7 @@ export interface AndroidUSBBridge {
   sendUsbCommand: (data: string, baudRate: number) => string; // JSON { ok, bytesSent?, error? }
   readUsbSerial: () => string;
   getConnectedDevice: () => string | null;
+  getLastError?: () => string | null;
 }
 
 declare global {
@@ -206,4 +207,15 @@ export async function readUsbSerial(): Promise<string> {
 
 export function getConnectedUsbDeviceId(): string | null {
   return activeDeviceId;
+}
+
+export function getLastUsbError(): string | null {
+  if (hasAndroidUSB() && window.AndroidUSB?.getLastError) {
+    try {
+      return window.AndroidUSB.getLastError() || null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }

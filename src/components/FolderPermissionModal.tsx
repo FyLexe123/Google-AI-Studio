@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { DeviceFolderState, hasAndroidSAF } from '../services/deviceFolder';
+import { AnimatedModal } from './MotionSystem';
 
 interface FolderPermissionModalProps {
   isOpen: boolean;
@@ -36,8 +37,6 @@ export const FolderPermissionModal: React.FC<FolderPermissionModalProps> = ({
 }) => {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  if (!isOpen) return null;
 
   const isAndroidNative = hasAndroidSAF();
 
@@ -100,19 +99,18 @@ export const FolderPermissionModal: React.FC<FolderPermissionModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="folder-permission-title"
+    <AnimatedModal
+      isOpen={isOpen}
+      onClose={isFirstLaunchPrompt ? undefined : onClose}
+      closeOnBackdropClick={!isFirstLaunchPrompt}
+      closeOnEscape={!isFirstLaunchPrompt}
+      ariaLabelledBy="folder-permission-title"
+      className="relative w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-5"
+      style={{
+        backgroundColor: 'var(--oc-bg-elevated, #121216)',
+        borderColor: 'var(--oc-border-strong, rgba(255,255,255,0.12))',
+      }}
     >
-      <div
-        className="relative w-full max-w-md rounded-2xl border p-6 shadow-2xl space-y-5"
-        style={{
-          backgroundColor: 'var(--oc-bg-elevated, #121216)',
-          borderColor: 'var(--oc-border-strong, rgba(255,255,255,0.12))',
-        }}
-      >
         {!isFirstLaunchPrompt && (
           <button
             type="button"
@@ -158,7 +156,7 @@ export const FolderPermissionModal: React.FC<FolderPermissionModalProps> = ({
           <div className="rounded-xl border border-white/10 bg-black/30 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                <CheckCircle2 className={`h-4 w-4 shrink-0 ${folderState.readOnly ? 'text-amber-400' : 'text-emerald-400'}`} />
                 <span className="truncate font-mono text-xs text-zinc-200">
                   {folderState.folderName}
                 </span>
@@ -169,10 +167,12 @@ export const FolderPermissionModal: React.FC<FolderPermissionModalProps> = ({
             </div>
             <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
               <span className="flex items-center gap-1.5">
-                <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
-                Android SAF (Kalıcı İzin)
+                <Smartphone className={`h-3.5 w-3.5 ${folderState.readOnly ? 'text-amber-400' : 'text-emerald-400'}`} />
+                {folderState.readOnly ? 'Salt okunur SAF bağlantısı' : 'Android SAF · .opencode/ DB'}
               </span>
-              <span className="text-emerald-400/90 font-medium">Anlık kayıt aktif</span>
+              <span className={`font-medium ${folderState.readOnly ? 'text-amber-400' : 'text-emerald-400/90'}`}>
+                {folderState.readOnly ? 'Yazma kısıtlı' : 'Anlık kayıt aktif'}
+              </span>
             </div>
           </div>
         )}
@@ -187,10 +187,23 @@ export const FolderPermissionModal: React.FC<FolderPermissionModalProps> = ({
           </div>
         )}
 
-        {errorMsg && (
-          <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-left">
-            <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-            <p className="text-xs text-rose-300 leading-relaxed">{errorMsg}</p>
+        {(errorMsg || folderState.writeCheckError) && (
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5 text-left space-y-2.5">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-rose-200 leading-relaxed">
+                {errorMsg || folderState.writeCheckError}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleChangeFolder}
+              disabled={busy}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-500/20 border border-rose-400/30 px-3 py-2 text-xs font-semibold text-rose-100 hover:bg-rose-500/30 transition-colors disabled:opacity-60"
+            >
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FolderOpen className="h-3.5 w-3.5" />}
+              <span>Yeni Klasör Aç ve Tekrar Seç</span>
+            </button>
           </div>
         )}
 
@@ -275,7 +288,6 @@ export const FolderPermissionModal: React.FC<FolderPermissionModalProps> = ({
         <p className="text-center text-[10.5px] text-zinc-500 leading-relaxed">
           Android Storage Access Framework (OpenDocumentTree) — izin cihazda kalıcı olarak saklanır.
         </p>
-      </div>
-    </div>
+    </AnimatedModal>
   );
 };
