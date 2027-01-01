@@ -66,17 +66,21 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup latest Gradle
+      - name: Setup Gradle 9.6.0
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: 'current'
+          gradle-version: '9.6.0'
 
       - name: Accept Android SDK licenses and verify API 35
         run: |
-          SDK_MANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_MANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDK_MANAGER" ]; then
             yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDK_MANAGER" "platforms;android-35" "build-tools;35.0.0" || true
+            "$SDK_MANAGER" "platforms;android-35" "build-tools;35.0.0" "build-tools;36.0.0" || true
+          fi
+          if [ -d "$SDK_ROOT" ]; then
+            echo "sdk.dir=$SDK_ROOT" > android/local.properties
           fi
 
       - name: Build debug APK
@@ -86,7 +90,7 @@ jobs:
           gradle assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee /tmp/gradle-build.log
           STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
-            ERR_SUMMARY=$(grep -E "^(FAILURE:|e: |Execution failed|What went wrong:|Could not |.*error: )" /tmp/gradle-build.log | head -n 8 | tr '\n' ' ')
+            ERR_SUMMARY=$(grep -E "^(FAILURE:|e: |Execution failed|What went wrong:|Could not |Caused by:|.*error: )" /tmp/gradle-build.log | head -n 12 | tr '\n' ' ')
             echo "::error::Gradle build failed (exit $STATUS): ${ERR_SUMMARY:-See Build debug APK log}"
             exit "$STATUS"
           fi
