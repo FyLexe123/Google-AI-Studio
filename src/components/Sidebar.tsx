@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -60,9 +60,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isEn = language === 'en';
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [actionMenuSession, setActionMenuSession] = useState<ChatSession | null>(null);
+  const [deleteConfirmSession, setDeleteConfirmSession] = useState<ChatSession | null>(null);
 
-  const startRename = (e: React.MouseEvent, session: ChatSession) => {
+  const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const isLongPressTriggeredRef = useRef<boolean>(false);
+  const touchStartCoordsRef = useRef<{ x: number; y: number } | null>(null);
+
+  const handleTouchStart = (session: ChatSession, e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    touchStartCoordsRef.current = { x: touch.clientX, y: touch.clientY };
+    isLongPressTriggeredRef.current = false;
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => {
+      isLongPressTriggeredRef.current = true;
+      setActionMenuSession(session);
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(40);
+        } catch {
+          // ignore
+        }
+      }
+    }, 450);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (!touchStartCoordsRef.current) return;
+    const touch = e.touches[0];
+    const dx = Math.abs(touch.clientX - touchStartCoordsRef.current.x);
+    const dy = Math.abs(touch.clientY - touchStartCoordsRef.current.y);
+    if (dx > 10 || dy > 10) {
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    touchStartCoordsRef.current = null;
+  };
+
+  const handleContextMenu = (session: ChatSession, e: React.MouseEvent) => {
+    e.preventDefault();
     e.stopPropagation();
+    setActionMenuSession(session);
+  };
+
+  const startRename = (e: React.MouseEvent | null, session: ChatSession) => {
+    e?.stopPropagation();
     setEditingId(session.id);
     setEditValue(session.title);
   };
@@ -196,9 +247,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <div
                   key={session.id}
-                  className={`group relative flex items-center rounded-lg transition-colors ${
+                  onTouchStart={(e) => handleTouchStart(session, e)}
+                  onTouchMove={handleTouchMove}
+                  onTouchEnd={handleTouchEnd}
+                  onTouchCancel={handleTouchEnd}
+                  onContextMenu={(e) => handleContextMenu(session, e)}
+                  className={`group relative flex items-center rounded-lg transition-colors select-none ${
                     isActive ? 'bg-white/[0.07] text-zinc-100' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
                   }`}
+                  style={{ WebkitTouchCallout: 'none' }}
                 >
                   {isEditing ? (
                     <div className="flex w-full items-center gap-1 px-2 py-1">
@@ -228,6 +285,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          if (isLongPressTriggeredRef.current) {
+                            isLongPressTriggeredRef.current = false;
+                            return;
+                          }
                           onSelectSession(session.id);
                           onCloseMobile();
                         }}
@@ -256,7 +317,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onDeleteSession(session.id);
+                            setDeleteConfirmSession(session);
                           }}
                           className="rounded p-1 text-zinc-500 hover:bg-red-500/15 hover:text-red-400"
                           title="Sil"
@@ -320,6 +381,118 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         {sidebarContent}
       </AnimatedDrawer>
+
+      {/* Long-press Action Menu */}
+      {actionMenuSession && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-[2px] animate-fade-in"
+          onClick={() => setActionMenuSession(null)}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl sm:rounded-xl border border-zinc-800 bg-zinc-900/95 p-3 shadow-2xl backdrop-blur-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-2 px-2 pt-1">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                {isEn ? 'Chat Options' : 'Sohbet Seçenekleri'}
+              </p>
+              <p className="truncate text-sm font-semibold text-zinc-200">
+                {actionMenuSession.title}
+              </p>
+            </div>
+
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionMenuSession;
+                  setActionMenuSession(null);
+                  startRename(null, target);
+                }}
+                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/10 active:bg-white/15"
+              >
+                <Pencil className="h-4 w-4 text-sky-400 shrink-0" />
+                <span>{isEn ? 'Rename' : 'Yeniden Adlandır'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionMenuSession;
+                  setActionMenuSession(null);
+                  setDeleteConfirmSession(target);
+                }}
+                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-rose-400 transition-colors hover:bg-rose-500/10 active:bg-rose-500/20"
+              >
+                <Trash2 className="h-4 w-4 text-rose-500 shrink-0" />
+                <span>{isEn ? 'Delete' : 'Sil'}</span>
+              </button>
+            </div>
+
+            <div className="mt-2 border-t border-zinc-800/80 pt-2">
+              <button
+                type="button"
+                onClick={() => setActionMenuSession(null)}
+                className="w-full rounded-lg py-2 text-center text-xs font-medium text-zinc-400 transition-colors hover:bg-white/5 active:bg-white/10 hover:text-zinc-200"
+              >
+                {isEn ? 'Cancel' : 'İptal'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteConfirmSession && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/75 backdrop-blur-[3px] animate-fade-in"
+          onClick={() => setDeleteConfirmSession(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  {isEn ? 'Delete Chat' : 'Sohbeti Sil'}
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                  {isEn ? 'Are you sure? This action cannot be undone.' : 'Emin misiniz? Bu işlem geri alınamaz.'}
+                </p>
+                <div className="mt-2.5 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-1.5 text-xs text-zinc-300 truncate">
+                  {deleteConfirmSession.title}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmSession(null)}
+                className="rounded-lg border border-zinc-700/80 bg-zinc-800/60 px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700/80 hover:text-white"
+              >
+                {isEn ? 'Cancel' : 'İptal'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const idToDelete = deleteConfirmSession.id;
+                  setDeleteConfirmSession(null);
+                  onDeleteSession(idToDelete);
+                }}
+                className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white shadow-sm transition-colors hover:bg-rose-500 active:bg-rose-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{isEn ? 'Delete' : 'Sil'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 };

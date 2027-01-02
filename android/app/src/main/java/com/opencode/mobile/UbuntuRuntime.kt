@@ -55,17 +55,108 @@ class UbuntuRuntime(private val context: Context) {
         }
     }
 
-    private fun getProotBinary(): File? {
-        val candidate = File(context.applicationInfo.nativeLibraryDir, "libproot.so")
-        if (!candidate.exists()) return null
-        if (!candidate.canExecute()) {
-            try {
-                candidate.setExecutable(true, false)
-            } catch (_: Exception) {
-                // ignore
+    private fun ensureNativeLibraries(): File {
+        val privateLibDir = File(context.filesDir, "lib").apply { mkdirs() }
+        val privateBinDir = File(context.filesDir, "bin").apply { mkdirs() }
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+
+        // 1. Unpack any termux_arm64 assets if available:
+        try {
+            val assetManager = context.assets
+            val assetFiles = assetManager.list("termux_arm64") ?: emptyArray()
+            for (fileName in assetFiles) {
+                val target = if (fileName == "libproot.so") File(privateBinDir, fileName) else File(privateLibDir, fileName)
+                if (!target.exists() || target.length() == 0L) {
+                    assetManager.open("termux_arm64/$fileName").use { input ->
+                        FileOutputStream(target).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    target.setReadable(true, false)
+                    target.setExecutable(true, false)
+                }
             }
+        } catch (_: Exception) {
+            // Assets may not contain termux_arm64
         }
-        return if (candidate.canExecute()) candidate else null
+
+        // 2. Mirror nativeLibraryDir talloc to libtalloc.so.2 and libtalloc.so:
+        val nativeTalloc = File(nativeDir, "libtalloc.so")
+        val privateTalloc2 = File(privateLibDir, "libtalloc.so.2")
+        val privateTalloc = File(privateLibDir, "libtalloc.so")
+
+        if (nativeTalloc.exists()) {
+            if (!privateTalloc2.exists() || privateTalloc2.length() != nativeTalloc.length()) {
+                try {
+                    nativeTalloc.copyTo(privateTalloc2, overwrite = true)
+                    privateTalloc2.setReadable(true, false)
+                    privateTalloc2.setExecutable(true, false)
+                } catch (_: Exception) {}
+            }
+            if (!privateTalloc.exists() || privateTalloc.length() != nativeTalloc.length()) {
+                try {
+                    nativeTalloc.copyTo(privateTalloc, overwrite = true)
+                    privateTalloc.setReadable(true, false)
+                    privateTalloc.setExecutable(true, false)
+                } catch (_: Exception) {}
+            }
+        } else if (privateTalloc2.exists() && !privateTalloc.exists()) {
+            try {
+                privateTalloc2.copyTo(privateTalloc, overwrite = true)
+                privateTalloc.setReadable(true, false)
+                privateTalloc.setExecutable(true, false)
+            } catch (_: Exception) {}
+        } else if (privateTalloc.exists() && !privateTalloc2.exists()) {
+            try {
+                privateTalloc.copyTo(privateTalloc2, overwrite = true)
+                privateTalloc2.setReadable(true, false)
+                privateTalloc2.setExecutable(true, false)
+            } catch (_: Exception) {}
+        }
+
+        // 3. Mirror android-shmem:
+        val nativeShmem = File(nativeDir, "libandroid-shmem.so")
+        val privateShmem = File(privateLibDir, "libandroid-shmem.so")
+        if (nativeShmem.exists() && (!privateShmem.exists() || privateShmem.length() != nativeShmem.length())) {
+            try {
+                nativeShmem.copyTo(privateShmem, overwrite = true)
+                privateShmem.setReadable(true, false)
+                privateShmem.setExecutable(true, false)
+            } catch (_: Exception) {}
+        }
+
+        // 4. Mirror proot loader:
+        val nativeLoader = File(nativeDir, "libproot-loader.so")
+        val privateLoader = File(privateLibDir, "libproot-loader.so")
+        if (nativeLoader.exists() && (!privateLoader.exists() || privateLoader.length() != nativeLoader.length())) {
+            try {
+                nativeLoader.copyTo(privateLoader, overwrite = true)
+                privateLoader.setReadable(true, false)
+                privateLoader.setExecutable(true, false)
+            } catch (_: Exception) {}
+        }
+
+        return privateLibDir
+    }
+
+    private fun getProotBinary(): File? {
+        ensureNativeLibraries()
+        val nativeProot = File(context.applicationInfo.nativeLibraryDir, "libproot.so")
+        if (nativeProot.exists()) {
+            if (!nativeProot.canExecute()) {
+                try { nativeProot.setExecutable(true, false) } catch (_: Exception) {}
+            }
+            if (nativeProot.canExecute()) return nativeProot
+        }
+
+        val privateProot = File(context.filesDir, "bin/libproot.so")
+        if (privateProot.exists()) {
+            if (!privateProot.canExecute()) {
+                try { privateProot.setExecutable(true, false) } catch (_: Exception) {}
+            }
+            if (privateProot.canExecute()) return privateProot
+        }
+        return null
     }
 
     fun getStatusJson(): String {
@@ -270,12 +361,14 @@ class UbuntuRuntime(private val context: Context) {
             "DEBIAN_FRONTEND=noninteractive",
             "/bin/sh", "-c", command
         )
+        val privateLibDir = ensureNativeLibraries()
         pb.redirectErrorStream(true)
         val env = pb.environment()
         env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
-        env["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
-        val loader = File(context.applicationInfo.nativeLibraryDir, "libproot-loader.so")
-        if (loader.exists()) {
+        env["LD_LIBRARY_PATH"] = "${privateLibDir.absolutePath}:${context.applicationInfo.nativeLibraryDir}"
+        val loader = File(context.applicationInfo.nativeLibraryDir, "libproot-loader.so").takeIf { it.exists() }
+            ?: File(privateLibDir, "libproot-loader.so").takeIf { it.exists() }
+        if (loader != null && loader.exists()) {
             env["PROOT_LOADER"] = loader.absolutePath
         }
 

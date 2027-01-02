@@ -29,35 +29,53 @@ jobs:
 
       - name: Copy web bundle into Android assets
         run: |
-          rm -rf android/app/src/main/assets
           mkdir -p android/app/src/main/assets
           cp -r dist/* android/app/src/main/assets/
 
-      - name: Bundle Termux proot + libtalloc (arm64) into jniLibs
+      - name: Bundle Termux proot + libtalloc + libandroid-shmem (arm64) into jniLibs and assets
         continue-on-error: true
         run: |
-          mkdir -p /tmp/termux_debs android/app/src/main/jniLibs/arm64-v8a
+          sudo apt-get update -qq && sudo apt-get install -y -qq patchelf || true
+          mkdir -p /tmp/termux_debs android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets/termux_arm64
           if curl -fsSL "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages" -o /tmp/termux_debs/Packages; then
             PROOT_PATH=$(awk '/^Package: proot$/{f=1} f && /^Filename:/{print $2; exit}' /tmp/termux_debs/Packages)
             TALLOC_PATH=$(awk '/^Package: libtalloc$/{f=1} f && /^Filename:/{print $2; exit}' /tmp/termux_debs/Packages)
+            SHMEM_PATH=$(awk '/^Package: libandroid-shmem$/{f=1} f && /^Filename:/{print $2; exit}' /tmp/termux_debs/Packages)
             if [ -n "$PROOT_PATH" ] && [ -n "$TALLOC_PATH" ]; then
-              echo "Downloading $PROOT_PATH and $TALLOC_PATH"
+              echo "Downloading proot, libtalloc, and libandroid-shmem"
               curl -fsSL "https://packages.termux.dev/apt/termux-main/${PROOT_PATH}" -o /tmp/termux_debs/proot.deb
               curl -fsSL "https://packages.termux.dev/apt/termux-main/${TALLOC_PATH}" -o /tmp/termux_debs/talloc.deb
+              [ -n "$SHMEM_PATH" ] && curl -fsSL "https://packages.termux.dev/apt/termux-main/${SHMEM_PATH}" -o /tmp/termux_debs/shmem.deb
               dpkg-deb -x /tmp/termux_debs/proot.deb /tmp/termux_debs/proot_x
               dpkg-deb -x /tmp/termux_debs/talloc.deb /tmp/termux_debs/talloc_x
+              [ -f /tmp/termux_debs/shmem.deb ] && dpkg-deb -x /tmp/termux_debs/shmem.deb /tmp/termux_debs/shmem_x
               PROOT_BIN=$(find /tmp/termux_debs/proot_x -name "proot" -type f | head -n 1)
               LOADER_BIN=$(find /tmp/termux_debs/proot_x -name "loader" -type f | head -n 1)
               TALLOC_LIB=$(find /tmp/termux_debs/talloc_x -name "libtalloc.so.*" -type f | head -n 1)
+              SHMEM_LIB=$(find /tmp/termux_debs/shmem_x -name "libandroid-shmem.so" -type f 2>/dev/null | head -n 1)
               [ -n "$PROOT_BIN" ] && cp "$PROOT_BIN" android/app/src/main/jniLibs/arm64-v8a/libproot.so
               [ -n "$LOADER_BIN" ] && cp "$LOADER_BIN" android/app/src/main/jniLibs/arm64-v8a/libproot-loader.so
-              [ -n "$TALLOC_LIB" ] && cp -L "$TALLOC_LIB" android/app/src/main/jniLibs/arm64-v8a/libtalloc.so.2
+              [ -n "$TALLOC_LIB" ] && cp -L "$TALLOC_LIB" android/app/src/main/jniLibs/arm64-v8a/libtalloc.so
+              [ -n "$SHMEM_LIB" ] && cp -L "$SHMEM_LIB" android/app/src/main/jniLibs/arm64-v8a/libandroid-shmem.so
+              # Copy into assets for runtime fallback
+              [ -n "$TALLOC_LIB" ] && cp -L "$TALLOC_LIB" android/app/src/main/assets/termux_arm64/libtalloc.so.2
+              [ -n "$TALLOC_LIB" ] && cp -L "$TALLOC_LIB" android/app/src/main/assets/termux_arm64/libtalloc.so
+              [ -n "$SHMEM_LIB" ] && cp -L "$SHMEM_LIB" android/app/src/main/assets/termux_arm64/libandroid-shmem.so
+              [ -n "$PROOT_BIN" ] && cp "$PROOT_BIN" android/app/src/main/assets/termux_arm64/libproot.so
+              [ -n "$LOADER_BIN" ] && cp "$LOADER_BIN" android/app/src/main/assets/termux_arm64/libproot-loader.so
+              # Patch proot to link libtalloc.so directly without .2 soname restriction
+              if command -v patchelf >/dev/null 2>&1; then
+                patchelf --replace-needed libtalloc.so.2 libtalloc.so android/app/src/main/jniLibs/arm64-v8a/libproot.so || true
+                patchelf --set-rpath '$ORIGIN' android/app/src/main/jniLibs/arm64-v8a/libproot.so || true
+                patchelf --set-soname libtalloc.so android/app/src/main/jniLibs/arm64-v8a/libtalloc.so || true
+              fi
               ls -la android/app/src/main/jniLibs/arm64-v8a/
+              ls -la android/app/src/main/assets/termux_arm64/
             else
-              echo "::warning::Could not resolve proot/libtalloc from Termux index; APK will build without embedded proot binary."
+              echo "::warning::Could not resolve proot/libtalloc from Termux index; using repo prebundled libraries."
             fi
           else
-            echo "::warning::Termux package index unreachable; APK will build without embedded proot binary."
+            echo "::warning::Termux package index unreachable; using repo prebundled libraries."
           fi
 
       - name: Setup Java 17
