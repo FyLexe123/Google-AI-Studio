@@ -235,7 +235,9 @@ class UbuntuRuntime(private val context: Context) {
                     File(rootDir, "proc").mkdirs()
                     File(rootDir, "sys").mkdirs()
                     File(rootDir, "tmp").mkdirs()
+                    File(rootDir, ".l2s").mkdirs()
                     File(rootDir, "workspace").mkdirs()
+                    applyPosixMode(File(rootDir, "tmp"), 0b001_111_111_111, isDir = true)
                     val etcDir = File(rootDir, "etc").apply { mkdirs() }
                     File(etcDir, "resolv.conf").writeText("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
                     readyMarker.writeText(System.currentTimeMillis().toString())
@@ -276,8 +278,14 @@ class UbuntuRuntime(private val context: Context) {
 
                     val bootstrapScript = buildString {
                         append("export DEBIAN_FRONTEND=noninteractive; ")
+                        append("mkdir -p /.l2s /etc/apt/apt.conf.d /var/lib/dpkg/updates /var/lib/dpkg/triggers /var/cache/apt/archives/partial /var/tmp /tmp; ")
+                        append("printf 'APT::Sandbox::User \"root\";\\n' > /etc/apt/apt.conf.d/99opencode-proot; ")
+                        append("chmod 1777 /tmp /var/tmp 2>/dev/null || true; ")
+                        append("rm -f /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend /var/cache/apt/archives/lock 2>/dev/null || true; ")
+                        append("dpkg --configure -a || true; ")
                         append("apt-get update -y && ")
-                        append("apt-get install -y --no-install-recommends ca-certificates curl ")
+                        append("apt-get -f install -y --no-install-recommends && ")
+                        append("apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install -y --no-install-recommends ca-certificates curl ")
                         append(pkgs.joinToString(" "))
                         append(" && apt-get clean")
                     }
@@ -340,15 +348,22 @@ class UbuntuRuntime(private val context: Context) {
         onLine: (String) -> Unit
     ): Int {
         val workspaceDir = File(rootDir, "workspace").apply { mkdirs() }
+        val l2sDir = File(rootDir, ".l2s").apply { mkdirs() }
+        val tmpDir = File(rootDir, "tmp").apply { mkdirs() }
+        val devShmDir = File(rootDir, "dev_shm").apply { mkdirs() }
         prootTmpDir.mkdirs()
 
         val pb = ProcessBuilder(
             prootBin.absolutePath,
+            "--link2symlink",
+            "--kill-on-exit",
             "-0",
             "-r", rootDir.absolutePath,
             "-b", "/dev",
             "-b", "/proc",
             "-b", "/sys",
+            "-b", "${devShmDir.absolutePath}:/dev/shm",
+            "-b", "${tmpDir.absolutePath}:/tmp",
             "-b", "${workspaceDir.absolutePath}:/workspace",
             "-w", "/workspace",
             "/usr/bin/env", "-i",
@@ -357,6 +372,7 @@ class UbuntuRuntime(private val context: Context) {
             "TERM=xterm-256color",
             "LANG=C.UTF-8",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "TMPDIR=/tmp",
             "PYTHONUNBUFFERED=1",
             "DEBIAN_FRONTEND=noninteractive",
             "/bin/sh", "-c", command
@@ -365,6 +381,7 @@ class UbuntuRuntime(private val context: Context) {
         pb.redirectErrorStream(true)
         val env = pb.environment()
         env["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
+        env["PROOT_L2S_DIR"] = l2sDir.absolutePath
         env["LD_LIBRARY_PATH"] = "${privateLibDir.absolutePath}:${context.applicationInfo.nativeLibraryDir}"
         val loader = File(context.applicationInfo.nativeLibraryDir, "libproot-loader.so").takeIf { it.exists() }
             ?: File(privateLibDir, "libproot-loader.so").takeIf { it.exists() }
